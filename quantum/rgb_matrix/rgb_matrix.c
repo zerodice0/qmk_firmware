@@ -89,6 +89,37 @@ static uint8_t         rgb_current_effect = 0;
 static effect_params_t rgb_effect_params  = {0, LED_FLAG_ALL, false};
 static rgb_task_states rgb_task_state     = SYNCING;
 
+#ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+// Enable only on keymaps without RGB indicators; overlays otherwise update at RGB_MATRIX_STATIC_REFRESH_MS intervals.
+#    ifndef RGB_MATRIX_STATIC_REFRESH_MS
+#        define RGB_MATRIX_STATIC_REFRESH_MS 1000
+#    endif
+static rgb_config_t rgb_static_config;
+static bool         rgb_static_dirty;
+
+static bool rgb_effect_is_static(uint8_t effect) {
+    switch (effect) {
+        case RGB_MATRIX_NONE:
+            return true;
+#ifdef ENABLE_RGB_MATRIX_SOLID_COLOR
+        case RGB_MATRIX_SOLID_COLOR:
+#endif
+#ifdef ENABLE_RGB_MATRIX_ALPHAS_MODS
+        case RGB_MATRIX_ALPHAS_MODS:
+#endif
+#ifdef ENABLE_RGB_MATRIX_GRADIENT_UP_DOWN
+        case RGB_MATRIX_GRADIENT_UP_DOWN:
+#endif
+#ifdef ENABLE_RGB_MATRIX_GRADIENT_LEFT_RIGHT
+        case RGB_MATRIX_GRADIENT_LEFT_RIGHT:
+#endif
+            return true;
+        default:
+            return false;
+    }
+}
+#endif
+
 // double buffers
 static uint32_t rgb_timer_buffer;
 #ifdef RGB_MATRIX_KEYREACTIVE_ENABLED
@@ -185,6 +216,9 @@ void rgb_matrix_set_color(int index, uint8_t red, uint8_t green, uint8_t blue) {
         return;
     }
 
+#ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+    rgb_static_dirty = true;
+#endif
     rgb_matrix_driver.set_color(led_index, red, green, blue);
 }
 
@@ -193,6 +227,9 @@ void rgb_matrix_set_color_all(uint8_t red, uint8_t green, uint8_t blue) {
     for (uint8_t i = 0; i < RGB_MATRIX_LED_COUNT; i++)
         rgb_matrix_set_color(i, red, green, blue);
 #else
+#    ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+    rgb_static_dirty = true;
+#    endif
     rgb_matrix_driver.set_color_all(red, green, blue);
 #endif
 }
@@ -303,10 +340,42 @@ static void rgb_task_timers(void) {
 #endif // RGB_MATRIX_KEYREACTIVE_ENABLED
 }
 
+#ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+static uint8_t rgb_effect_to_render(void) {
+    return (suspend_state || !rgb_matrix_config.enable
+#    if RGB_MATRIX_TIMEOUT > 0
+            || last_input_activity_elapsed() > (uint32_t)RGB_MATRIX_TIMEOUT
+#    endif
+            ) ? RGB_MATRIX_NONE : rgb_matrix_config.mode;
+}
+
+static bool rgb_static_config_matches(void) {
+    return memcmp(&rgb_static_config, &rgb_matrix_config, sizeof(rgb_static_config)) == 0;
+}
+#endif
+
 static void rgb_task_sync(void) {
     eeconfig_flush_rgb_matrix(false);
+#ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+    const uint32_t elapsed = sync_timer_elapsed32(g_rgb_timer);
+    if (elapsed < RGB_MATRIX_LED_FLUSH_LIMIT) {
+        return;
+    }
+    const uint8_t effect = rgb_effect_to_render();
+    if (effect == rgb_last_effect && !rgb_static_dirty && rgb_effect_is_static(effect)) {
+        if (effect == RGB_MATRIX_NONE) {
+            if (rgb_matrix_config.enable == rgb_last_enable && rgb_matrix_config.flags == rgb_effect_params.flags) {
+                return;
+            }
+        } else if (elapsed < RGB_MATRIX_STATIC_REFRESH_MS && rgb_static_config_matches()) {
+            return;
+        }
+    }
+    rgb_task_state = STARTING;
+#else
     // next task
     if (sync_timer_elapsed32(g_rgb_timer) >= RGB_MATRIX_LED_FLUSH_LIMIT) rgb_task_state = STARTING;
+#endif
 }
 
 static void rgb_task_start(void) {
@@ -337,6 +406,11 @@ static void rgb_task_start(void) {
 static void rgb_task_render(uint8_t effect) {
     bool rendering         = false;
     rgb_effect_params.init = (effect != rgb_last_effect) || (rgb_matrix_config.enable != rgb_last_enable);
+#ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+    if (!effect && (rgb_static_dirty || rgb_effect_params.flags != rgb_matrix_config.flags)) {
+        rgb_effect_params.init = true;
+    }
+#endif
     if (rgb_effect_params.flags != rgb_matrix_config.flags) {
         rgb_effect_params.flags = rgb_matrix_config.flags;
         rgb_matrix_set_color_all(0, 0, 0);
@@ -424,7 +498,16 @@ void rgb_matrix_task(void) {
         case STARTING:
             rgb_task_start();
             break;
-        case RENDERING:
+        case RENDERING: {
+#ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+            bool dirty = false;
+            if (!rgb_effect_params.iter) {
+                rgb_static_config = rgb_matrix_config;
+            } else {
+                // Keep external writes and split updates between render chunks.
+                dirty = rgb_static_dirty || !rgb_static_config_matches();
+            }
+#endif
             rgb_task_render(effect);
             if (effect) {
                 if (rgb_task_state == FLUSHING) { // ensure we only draw basic indicators once rendering is finished
@@ -432,7 +515,11 @@ void rgb_matrix_task(void) {
                 }
                 rgb_matrix_indicators_advanced(&rgb_effect_params);
             }
+#ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+            rgb_static_dirty = dirty;
+#endif
             break;
+        }
         case FLUSHING:
             rgb_task_flush(effect);
             break;
@@ -536,8 +623,13 @@ void rgb_matrix_init(void) {
 void rgb_matrix_set_suspend_state(bool state) {
 #ifdef RGB_MATRIX_SLEEP
     if (state && !suspend_state) { // only run if turning off, and only once
-        rgb_task_render(0);        // turn off all LEDs when suspending
-        rgb_task_flush(0);         // and actually flash led state to LEDs
+#    ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+        rgb_matrix_set_color_all(0, 0, 0);
+        rgb_static_dirty = false;
+#    else
+        rgb_task_render(0); // turn off all LEDs when suspending
+#    endif
+        rgb_task_flush(0); // and actually flash led state to LEDs
     }
     suspend_state = state;
 #endif
