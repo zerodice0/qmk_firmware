@@ -110,6 +110,12 @@ bool split_watchdog_check(void) {
     return split_watchdog_done;
 }
 
+#if defined(KEYBOARD_IDLE_SCHEDULER) && defined(SPLIT_MATRIX_NOTIFY)
+bool split_watchdog_idle_pending(void) {
+    return !split_watchdog_done && !is_keyboard_master();
+}
+#endif
+
 void split_watchdog_task(void) {
     if (!split_watchdog_done && !is_keyboard_master()) {
         if (timer_elapsed32(split_watchdog_started) > SPLIT_WATCHDOG_TIMEOUT) {

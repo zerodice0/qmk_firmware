@@ -73,6 +73,9 @@
 #endif
 
 static report_keyboard_t keyboard_report_sent;
+#if defined(KEYBOARD_IDLE_SCHEDULER) && defined(SPLIT_MATRIX_NOTIFY) && defined(INTERRUPT_CONTROL_ENDPOINT)
+static volatile bool idle_usb_control;
+#endif
 
 /* Host driver */
 static void send_keyboard(report_keyboard_t *report);
@@ -406,6 +409,9 @@ Other Device    Required    Optional    Optional    Optional    Optional    Opti
  *  This is fired before passing along unhandled control requests to the library for processing internally.
  */
 void EVENT_USB_Device_ControlRequest(void) {
+#if defined(KEYBOARD_IDLE_SCHEDULER) && defined(SPLIT_MATRIX_NOTIFY) && defined(INTERRUPT_CONTROL_ENDPOINT)
+    idle_usb_control = true;
+#endif
     uint8_t *ReportData = NULL;
     uint8_t  ReportSize = 0;
 
@@ -827,7 +833,60 @@ void protocol_post_init(void) {
     host_set_driver(&lufa_driver);
 }
 
+#if defined(KEYBOARD_IDLE_SCHEDULER) && defined(SPLIT_MATRIX_NOTIFY)
+static uint8_t idle_usb_state;
+
+uint8_t lufa_idle_usb_begin(void) {
+#    ifdef INTERRUPT_CONTROL_ENDPOINT
+    return 0; // The existing LUFA control ISR selects and restores EP0.
+#    else
+    const uint8_t endpoint = UENUM;
+    UENUM = ENDPOINT_CONTROLEP;
+    return endpoint;
+#    endif
+}
+
+void lufa_idle_usb_end(uint8_t endpoint) {
+#    ifndef INTERRUPT_CONTROL_ENDPOINT
+    UENUM = endpoint;
+#    endif
+}
+
+bool lufa_idle_usb_pending(void) {
+    if (USB_DeviceState != idle_usb_state) return true;
+#    ifdef INTERRUPT_CONTROL_ENDPOINT
+    // LUFA already enables RXSTPI on bus reset and handles the SETUP itself.
+    // The callback above also covers SET_REPORT that changes the host LEDs.
+    return idle_usb_control;
+#    else
+    // The polling build leaves EP0 selected until it exits the sleep loop.
+    return Endpoint_IsSETUPReceived();
+#    endif
+}
+#elif defined(KEYBOARD_IDLE_SCHEDULER)
+bool lufa_idle_usb_pending(void) {
+    static uint8_t previous;
+    const uint8_t state = (USB_DeviceState << 5) | (usb_device_state_get_leds() & 0x1f);
+    const bool changed = state != previous;
+    previous = state;
+
+    // Same endpoint check as LUFA's USB_DeviceTask. SET_REPORT (host LEDs),
+    // enumeration, and control transfers exit idle on the next Timer0 wake.
+    const uint8_t endpoint = Endpoint_GetCurrentEndpoint();
+    Endpoint_SelectEndpoint(ENDPOINT_CONTROLEP);
+    const bool setup = Endpoint_IsSETUPReceived();
+    Endpoint_SelectEndpoint(endpoint);
+    return changed || setup;
+}
+#endif
+
 void protocol_pre_task(void) {
+#if defined(KEYBOARD_IDLE_SCHEDULER) && defined(SPLIT_MATRIX_NOTIFY)
+    idle_usb_state = USB_DeviceState;
+#    ifdef INTERRUPT_CONTROL_ENDPOINT
+    idle_usb_control = false;
+#    endif
+#endif
 #if !defined(NO_USB_STARTUP_CHECK)
     if (USB_DeviceState == DEVICE_STATE_Suspended) {
 #    ifdef SPLIT_KEY_ORDER

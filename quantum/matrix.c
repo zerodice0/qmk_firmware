@@ -357,6 +357,23 @@ static void matrix_enter_idle_if_clear(const matrix_row_t *cooked) {
 }
 #endif
 
+#ifdef KEYBOARD_IDLE_SCHEDULER
+#    if !defined(MATRIX_IDLE_COL2ROW) || !defined(SPLIT_KEYBOARD) || !defined(PROTOCOL_LUFA)
+#        error "KEYBOARD_IDLE_SCHEDULER requires the AVR LUFA split idle matrix"
+#    endif
+
+#    ifdef SPLIT_MATRIX_NOTIFY
+bool matrix_idle_rows_selected(void) {
+    return idle_rows;
+}
+#    else
+bool matrix_idle_scan_due(void) {
+    return !idle_rows || !matrix_idle_columns_high();
+}
+#    endif
+
+#endif
+
 uint8_t matrix_scan(void) {
 #ifdef SPLIT_KEY_ORDER
     // The target may read Timer3 from the notifier ISR. Protect the latch.

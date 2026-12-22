@@ -33,6 +33,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "eeconfig.h"
 #include "action_layer.h"
 #include "suspend.h"
+#ifdef KEYBOARD_IDLE_SCHEDULER
+#    include "action_tapping.h"
+#endif
 #ifdef BOOTMAGIC_ENABLE
 #    include "bootmagic.h"
 #endif
@@ -713,6 +716,77 @@ void quantum_task(void) {
     host_task();
 }
 
+#ifdef KEYBOARD_IDLE_SCHEDULER
+bool lufa_idle_usb_pending(void);
+uint8_t rgb_matrix_idle_budget(void);
+bool rgb_matrix_idle_config_changed(void);
+static bool idle_all_released = true;
+
+#    ifdef SPLIT_MATRIX_NOTIFY
+#        include "transport.h"
+bool matrix_idle_rows_selected(void);
+#        ifdef SPLIT_WATCHDOG_ENABLE
+bool split_watchdog_idle_pending(void);
+#        endif
+#        ifdef OS_DETECTION_ENABLE
+bool os_detection_idle_pending(void);
+#        endif
+static uint16_t idle_last_event;
+static uint8_t idle_deadline;
+static bool idle_tapping;
+
+static void keyboard_idle_schedule(uint16_t now) {
+    uint8_t budget = 0;
+    if (idle_all_released && matrix_idle_rows_selected()
+#        ifdef SPLIT_WATCHDOG_ENABLE
+        && !split_watchdog_idle_pending()
+#        endif
+#        ifdef OS_DETECTION_ENABLE
+        && !os_detection_idle_pending()
+#        endif
+#        if defined(ONESHOT_TIMEOUT) && ONESHOT_TIMEOUT > 0
+        && !get_oneshot_mods() && !get_oneshot_layer_state()
+#        endif
+    ) {
+        budget = rgb_matrix_idle_budget();
+        if (budget) {
+            const uint8_t split = split_notify_idle_budget(now);
+            if (split < budget) budget = split;
+        }
+    }
+    if (idle_tapping) {
+        const uint16_t elapsed = TIMER_DIFF_16(now, idle_last_event);
+        if (elapsed > TAPPING_TERM) {
+            idle_tapping = false;
+        } else {
+            const uint16_t remaining = TAPPING_TERM + 1 - elapsed;
+            if (remaining < budget) budget = remaining;
+        }
+    }
+    // All deadlines are within 100 ticks, so the low byte wraps safely.
+    idle_deadline = (uint8_t)now + budget;
+}
+
+// The keymap checks the local columns and keeps EP0 selected during this loop.
+bool keyboard_idle_continue(void) {
+    const uint8_t now = *(const volatile uint8_t *)&timer_count;
+    if ((int8_t)(now - idle_deadline) >= 0 || lufa_idle_usb_pending()) return false;
+    // Keep checking direct RGB mutations without starting the full task.
+    if (!(now & 7) && rgb_matrix_idle_config_changed()) return false;
+    if (idle_tapping) generate_tick_event();
+    return true;
+}
+#    else
+bool matrix_idle_scan_due(void);
+static uint16_t idle_last_run;
+static uint8_t idle_budget;
+
+static bool keyboard_idle_ready(uint16_t now) {
+    return idle_all_released && TIMER_DIFF_16(now, idle_last_run) < idle_budget && !matrix_idle_scan_due() && !lufa_idle_usb_pending() && !rgb_matrix_idle_config_changed();
+}
+#    endif
+#endif
+
 /** \brief Main task that is repeatedly called as fast as possible. */
 void keyboard_task(void) {
     __attribute__((unused)) bool activity_has_occurred = false;
@@ -720,6 +794,35 @@ void keyboard_task(void) {
         last_matrix_activity_trigger();
         activity_has_occurred = true;
     }
+
+#ifdef KEYBOARD_IDLE_SCHEDULER
+    const uint16_t now = timer_read();
+#    ifndef SPLIT_MATRIX_NOTIFY
+    // The stock transport is polled by matrix_task above on every tick.
+    if (!activity_has_occurred && keyboard_idle_ready(now)) {
+#        ifdef OS_DETECTION_ENABLE
+        os_detection_task();
+#        endif
+#        ifdef SPLIT_WATCHDOG_ENABLE
+        split_watchdog_task();
+#        endif
+        return;
+    }
+#    endif
+    if (activity_has_occurred) {
+#    ifdef SPLIT_MATRIX_NOTIFY
+        idle_last_event = now;
+        idle_tapping = true;
+#    endif
+        idle_all_released = true;
+        for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
+            if (matrix_previous[row]) {
+                idle_all_released = false;
+                break;
+            }
+        }
+    }
+#endif
 
     quantum_task();
 
@@ -807,5 +910,13 @@ void keyboard_task(void) {
 
 #ifdef OS_DETECTION_ENABLE
     os_detection_task();
+#endif
+#ifdef KEYBOARD_IDLE_SCHEDULER
+#    ifdef SPLIT_MATRIX_NOTIFY
+    keyboard_idle_schedule(timer_read());
+#    else
+    idle_last_run = timer_read();
+    idle_budget = rgb_matrix_idle_budget();
+#    endif
 #endif
 }

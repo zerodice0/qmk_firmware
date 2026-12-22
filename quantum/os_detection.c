@@ -117,6 +117,18 @@ void os_detection_task(void) {
     }
 }
 
+#if defined(KEYBOARD_IDLE_SCHEDULER) && defined(SPLIT_MATRIX_NOTIFY)
+bool os_detection_idle_pending(void) {
+#    ifdef OS_DETECTION_KEYBOARD_RESET
+    if (reset_pending || (debouncing && current_usb_device_state.configure_state <= USB_DEVICE_STATE_INIT && maxprev_usb_device_state.configure_state >= USB_DEVICE_STATE_CONFIGURED)) return true;
+#    endif
+#    ifdef OS_DETECTION_SINGLE_REPORT
+    if (!first_report) return false;
+#    endif
+    return debouncing && current_usb_device_state.configure_state == USB_DEVICE_STATE_CONFIGURED;
+}
+#endif
+
 __attribute__((weak)) bool process_detected_host_os_modules(os_variant_t os) {
     return true;
 }
