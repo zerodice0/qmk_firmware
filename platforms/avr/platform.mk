@@ -45,6 +45,14 @@ CXXFLAGS += -fno-exceptions $(CXXSTANDARD)
 
 LDFLAGS += -Wl,--gc-sections
 
+ifeq ($(strip $(AVR_SHORT_CRT)), yes)
+    ifneq ($(strip $(MCU)), atmega32u4)
+        $(error AVR_SHORT_CRT requires ATmega32U4)
+    endif
+    SRC += $(PLATFORM_PATH)/avr/atmega32u4_short_crt.S
+    LDFLAGS += -nostartfiles
+endif
+
 # Use AVR's libc minimal printf implementation which has less features
 # and thus can shave ~400 bytes. Usually we use the xprintf
 # implementation but keyboards that use s(n)printf automatically
