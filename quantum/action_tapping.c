@@ -138,6 +138,13 @@ static keyrecord_t waiting_buffer[WAITING_BUFFER_SIZE] = {};
 static uint8_t     waiting_buffer_head                 = 0;
 static uint8_t     waiting_buffer_tail                 = 0;
 
+// The next tap replaces the whole inactive record after checking its event type.
+#    if defined(ACTION_MO_OSM_ONLY) && !defined(ACTION_DEBUG) && !defined(CHORDAL_HOLD) && !defined(FLOW_TAP_TERM) && !defined(SPECULATIVE_HOLD_FLOW_TERM)
+#        define RESET_TAPPING_KEY() (tapping_key.event.type = TICK_EVENT)
+#    else
+#        define RESET_TAPPING_KEY() (tapping_key = (keyrecord_t){0})
+#    endif
+
 static bool process_tapping(keyrecord_t *record);
 static bool waiting_buffer_enq(keyrecord_t record);
 static void waiting_buffer_clear(void);
@@ -171,7 +178,7 @@ void action_tapping_process(keyrecord_t record) {
             ac_dprintf("OVERFLOW: CLEAR ALL STATES\n");
             clear_keyboard();
             waiting_buffer_clear();
-            tapping_key = (keyrecord_t){0};
+            RESET_TAPPING_KEY();
         }
     }
 
@@ -348,7 +355,7 @@ bool process_tapping(keyrecord_t *keyp) {
                     tapping_key.tap.count = 1;
                     registered_taps_add(tapping_key.event.key);
                     process_record(&tapping_key);
-                    tapping_key = (keyrecord_t){0};
+                    RESET_TAPPING_KEY();
 
                     waiting_buffer_chordal_hold_taps_until(event.key);
                     debug_registered_taps();
@@ -390,7 +397,7 @@ bool process_tapping(keyrecord_t *keyp) {
                     debug_waiting_buffer();
 #    endif // CHORDAL_HOLD
 
-                    tapping_key = (keyrecord_t){0};
+                    RESET_TAPPING_KEY();
                     debug_tapping_key();
                     // enqueue
                     return false;
@@ -424,10 +431,15 @@ bool process_tapping(keyrecord_t *keyp) {
                         case ACT_LMODS_TAP:
                         case ACT_RMODS_TAP:
                             if (action.key.mods && keyp->tap.count == 0) return false;
+#    ifndef ACTION_MO_OSM_ONLY
                             if (IS_MODIFIER_KEYCODE(action.key.code)) return false;
+#    endif
                             break;
                         case ACT_LAYER_TAP:
                         case ACT_LAYER_TAP_EXT:
+#    ifdef ACTION_MO_OSM_ONLY
+                            return false; // Keep MO active while the tap is unsettled.
+#    else
                             switch (action.layer_tap.code) {
                                 case 0 ...(OP_TAP_TOGGLE - 1):
                                 case OP_ON_OFF:
@@ -436,6 +448,7 @@ bool process_tapping(keyrecord_t *keyp) {
                                     return false;
                             }
                             break;
+#    endif
                     }
                     // Release of key should be process immediately.
                     ac_dprintf("Tapping: release event of a key pressed before tapping\n");
@@ -459,7 +472,7 @@ bool process_tapping(keyrecord_t *keyp) {
                                 registered_taps_add(tapping_key.event.key);
                                 debug_registered_taps();
                                 process_record(&tapping_key);
-                                tapping_key = (keyrecord_t){0};
+                                RESET_TAPPING_KEY();
                             }
                         } else
 #    endif // CHORDAL_HOLD
@@ -484,7 +497,7 @@ bool process_tapping(keyrecord_t *keyp) {
                                 } else
 #    endif // CHORDAL_HOLD
                                 {
-                                    tapping_key = (keyrecord_t){0};
+                                    RESET_TAPPING_KEY();
                                 }
                                 debug_tapping_key();
 
@@ -544,7 +557,7 @@ bool process_tapping(keyrecord_t *keyp) {
                 debug_event(event);
                 ac_dprintf("\n");
                 process_record(&tapping_key);
-                tapping_key = (keyrecord_t){0};
+                RESET_TAPPING_KEY();
                 debug_tapping_key();
                 return false;
             } else {
@@ -555,7 +568,7 @@ bool process_tapping(keyrecord_t *keyp) {
                     ac_dprintf("Tapping: End. last timeout tap release(>0).");
                     keyp->tap = tapping_key.tap;
                     process_record(keyp);
-                    tapping_key = (keyrecord_t){0};
+                    RESET_TAPPING_KEY();
                     return true;
                 } else if (is_tap_record(keyp) && event.pressed) {
                     if (tapping_key.tap.count > 1) {
@@ -612,7 +625,7 @@ bool process_tapping(keyrecord_t *keyp) {
                     // Sequential tap can be interfered with other tap key.
 #    if defined(FLOW_TAP_TERM)
                     if (flow_tap_key_if_within_term(keyp, flow_tap_prev_time)) {
-                        tapping_key = (keyrecord_t){0};
+                        RESET_TAPPING_KEY();
                         debug_tapping_key();
                         return true;
                     }
@@ -639,7 +652,7 @@ bool process_tapping(keyrecord_t *keyp) {
             ac_dprintf("Tapping: End(Timeout after releasing last tap): ");
             debug_event(event);
             ac_dprintf("\n");
-            tapping_key = (keyrecord_t){0};
+            RESET_TAPPING_KEY();
             debug_tapping_key();
             return false;
         }
@@ -1124,12 +1137,14 @@ static void debug_tapping_key(void) {
 
 /** \brief Logs waiting buffer if ACTION_DEBUG is enabled. */
 static void debug_waiting_buffer(void) {
+#    if !defined(ACTION_MO_OSM_ONLY) || (defined(ACTION_DEBUG) && !defined(NO_DEBUG) && !defined(NO_PRINT))
     ac_dprintf("{");
     for (uint8_t i = waiting_buffer_tail; i != waiting_buffer_head; i = (i + 1) % WAITING_BUFFER_SIZE) {
         ac_dprintf(" [%u]=", i);
         debug_record(waiting_buffer[i]);
     }
     ac_dprintf("}\n");
+#    endif
 }
 
 #endif

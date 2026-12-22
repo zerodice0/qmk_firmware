@@ -431,7 +431,7 @@ bool process_record_quantum(keyrecord_t *record) {
 #ifdef TRI_LAYER_ENABLE
             process_tri_layer(keycode, record) &&
 #endif
-#if !defined(NO_ACTION_LAYER)
+#if !defined(NO_ACTION_LAYER) && !defined(ACTION_MO_OSM_ONLY)
             process_default_layer(keycode, record) &&
 #endif
 #ifdef LAYER_LOCK_ENABLE
@@ -440,7 +440,7 @@ bool process_record_quantum(keyrecord_t *record) {
 #ifdef CONNECTION_ENABLE
             process_connection(keycode, record) &&
 #endif
-#ifndef NO_ACTION_ONESHOT
+#if !defined(NO_ACTION_ONESHOT) && !defined(ACTION_MO_OSM_ONLY)
             process_oneshot(keycode, record) &&
 #endif
             process_quantum(keycode, record))) {

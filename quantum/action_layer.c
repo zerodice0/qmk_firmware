@@ -7,6 +7,10 @@
 #include "util.h"
 #include "action_layer.h"
 
+#if defined(ACTION_MO_OSM_ONLY) && !defined(MAGIC_ENABLE)
+#    include "keymap_common.h"
+#endif
+
 /** \brief Default Layer State
  */
 layer_state_t default_layer_state = 0;
@@ -236,6 +240,29 @@ void layer_debug(void) {
 #endif
 
 #if !defined(NO_ACTION_LAYER) && !defined(STRICT_LAYER_RELEASE)
+#    ifdef SOURCE_LAYER_CACHE_COMPACT
+_Static_assert(MAX_LAYER_BITS <= 4 && MATRIX_ROWS * MATRIX_COLS <= UINT8_MAX, "Compact cache requires four-bit layers and an 8-bit key index");
+#        ifdef ENCODER_MAP_ENABLE
+#            error "SOURCE_LAYER_CACHE_COMPACT only supports matrix keys"
+#        endif
+
+// Two keys share a byte.
+static uint8_t source_layers_cache[(MATRIX_ROWS * MATRIX_COLS + 1) / 2];
+
+void update_source_layers_cache(keypos_t key, uint8_t layer) {
+    if (key.row >= MATRIX_ROWS || key.col >= MATRIX_COLS) return;
+    const uint8_t entry = key.row * MATRIX_COLS + key.col;
+    uint8_t *const pair = &source_layers_cache[entry / 2];
+    *pair = (entry & 1) ? (*pair & 0x0F) | (layer << 4) : (*pair & 0xF0) | (layer & 0x0F);
+}
+
+uint8_t read_source_layers_cache(keypos_t key) {
+    if (key.row >= MATRIX_ROWS || key.col >= MATRIX_COLS) return 0;
+    const uint8_t entry = key.row * MATRIX_COLS + key.col;
+    const uint8_t pair = source_layers_cache[entry / 2];
+    return (entry & 1) ? pair >> 4 : pair & 0x0F;
+}
+#    else
 /** \brief source layer cache
  */
 
@@ -306,6 +333,7 @@ uint8_t read_source_layers_cache(keypos_t key) {
 #    endif // ENCODER_MAP_ENABLE
     return 0;
 }
+#    endif // SOURCE_LAYER_CACHE_COMPACT
 
 #    ifdef KEYCODE_CACHE_ENABLE
 #        ifndef KEYCODE_CACHE_LIMIT
@@ -434,6 +462,15 @@ action_t store_or_get_action(bool pressed, keypos_t key) {
  */
 uint8_t layer_switch_get_layer(keypos_t key) {
 #ifndef NO_ACTION_LAYER
+#    if defined(ACTION_MO_OSM_ONLY) && !defined(MAGIC_ENABLE)
+    layer_state_t layers = layer_state | default_layer_state;
+    // Without remapping, only KC_TRNS decodes to ACTION_TRANSPARENT.
+    for (int8_t i = MAX_LAYER - 1; i >= 0; --i, layers <<= 1) {
+        if ((layers & ((layer_state_t)1 << (MAX_LAYER - 1))) && keymap_key_to_keycode(i, key) != KC_TRNS) {
+            return i;
+        }
+    }
+#    else
     action_t action;
     action.code = ACTION_TRANSPARENT;
 
@@ -447,6 +484,7 @@ uint8_t layer_switch_get_layer(keypos_t key) {
             }
         }
     }
+#    endif
     /* fall back to layer 0 */
     return 0;
 #else

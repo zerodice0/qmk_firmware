@@ -177,6 +177,7 @@ void clear_oneshot_swaphands(void) {
 
 #    endif
 
+#    ifndef ACTION_MO_OSM_ONLY
 /** \brief Set oneshot layer
  *
  * FIXME: needs doc
@@ -193,6 +194,7 @@ void set_oneshot_layer(uint8_t layer, uint8_t state) {
         layer_on(layer);
     }
 }
+#    endif
 /** \brief Reset oneshot layer
  *
  * FIXME: needs doc

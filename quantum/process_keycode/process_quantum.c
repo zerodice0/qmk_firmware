@@ -4,7 +4,7 @@
 #include "process_quantum.h"
 #include "quantum.h"
 
-#ifdef ENABLE_COMPILE_KEYCODE
+#if defined(ENABLE_COMPILE_KEYCODE) && !defined(ACTION_MO_OSM_ONLY)
 /** \brief Compiles the firmware, and adds the flash command based on keyboard bootloader
  */
 static void send_make_command(void) {
@@ -40,11 +40,14 @@ bool process_quantum(uint16_t keycode, keyrecord_t *record) {
             case QK_BOOTLOADER:
                 reset_keyboard();
                 return false;
+#    ifndef ACTION_MO_OSM_ONLY
             case QK_REBOOT:
                 soft_reset_keyboard();
                 return false;
+#    endif
 #endif
-#ifndef NO_DEBUG
+#ifndef ACTION_MO_OSM_ONLY
+#    ifndef NO_DEBUG
             case QK_DEBUG_TOGGLE:
                 debug_enable ^= 1;
                 if (debug_enable) {
@@ -53,20 +56,21 @@ bool process_quantum(uint16_t keycode, keyrecord_t *record) {
                     print("DEBUG: disabled.\n");
                 }
                 return false;
-#endif
+#    endif
             case QK_CLEAR_EEPROM:
-#ifdef NO_RESET
+#    ifdef NO_RESET
                 eeconfig_init();
-#else
+#    else
                 eeconfig_disable();
                 soft_reset_keyboard();
-#endif
+#    endif
                 return false;
-#ifdef ENABLE_COMPILE_KEYCODE
+#    ifdef ENABLE_COMPILE_KEYCODE
             case QK_MAKE:
                 send_make_command();
                 return false;
-#endif
+#    endif
+#endif // ACTION_MO_OSM_ONLY
             default:
                 break;
         }

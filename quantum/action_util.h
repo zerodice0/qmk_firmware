@@ -95,7 +95,9 @@ void    clear_oneshot_locked_mods(void);
 void    del_oneshot_locked_mods(uint8_t mods);
 
 typedef enum { ONESHOT_PRESSED = 0b01, ONESHOT_OTHER_KEY_PRESSED = 0b10, ONESHOT_START = 0b11, ONESHOT_TOGGLED = 0b100 } oneshot_fullfillment_t;
+#ifndef ACTION_MO_OSM_ONLY // The code that ends a one-shot layer is removed
 void    set_oneshot_layer(uint8_t layer, uint8_t state);
+#endif
 uint8_t get_oneshot_layer(void);
 void    clear_oneshot_layer_state(oneshot_fullfillment_t state);
 void    reset_oneshot_layer(void);

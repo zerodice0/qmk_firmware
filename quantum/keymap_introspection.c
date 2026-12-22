@@ -20,7 +20,11 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Key mapping
 
-#define NUM_KEYMAP_LAYERS_RAW ((uint8_t)(sizeof(keymaps) / ((MATRIX_ROWS) * (MATRIX_COLS) * sizeof(uint16_t))))
+#ifdef KEYMAP_READ_PACKED
+#    define NUM_KEYMAP_LAYERS_RAW ((uint8_t)ARRAY_SIZE(keymaps))
+#else
+#    define NUM_KEYMAP_LAYERS_RAW ((uint8_t)(sizeof(keymaps) / ((MATRIX_ROWS) * (MATRIX_COLS) * sizeof(uint16_t))))
+#endif
 
 uint8_t keymap_layer_count_raw(void) {
     return NUM_KEYMAP_LAYERS_RAW;
@@ -38,7 +42,11 @@ STATIC_ASSERT(NUM_KEYMAP_LAYERS_RAW <= MAX_LAYER, "Number of keymap layers excee
 
 uint16_t keycode_at_keymap_location_raw(uint8_t layer_num, uint8_t row, uint8_t column) {
     if (layer_num < NUM_KEYMAP_LAYERS_RAW && row < MATRIX_ROWS && column < MATRIX_COLS) {
+#ifdef KEYMAP_READ_PACKED
+        return KEYMAP_READ_PACKED(layer_num, row, column);
+#else
         return pgm_read_word(&keymaps[layer_num][row][column]);
+#endif
     }
     return KC_TRNS;
 }

@@ -109,9 +109,11 @@ void action_exec(keyevent_t event) {
 #ifndef NO_ACTION_ONESHOT
     if (keymap_config.oneshot_enable) {
 #    if (defined(ONESHOT_TIMEOUT) && (ONESHOT_TIMEOUT > 0))
+#        ifndef ACTION_MO_OSM_ONLY
         if (has_oneshot_layer_timed_out()) {
             clear_oneshot_layer_state(ONESHOT_OTHER_KEY_PRESSED);
         }
+#        endif
         if (has_oneshot_mods_timed_out()) {
             clear_oneshot_mods();
         }
@@ -291,7 +293,7 @@ void process_record(keyrecord_t *record) {
 #endif // defined(FLOW_TAP_TERM) || defined(SPECULATIVE_HOLD_FLOW_TERM)
 
     if (!process_record_quantum(record)) {
-#ifndef NO_ACTION_ONESHOT
+#if !defined(NO_ACTION_ONESHOT) && !defined(ACTION_MO_OSM_ONLY)
         if (is_oneshot_layer_active() && record->event.pressed && keymap_config.oneshot_enable) {
             clear_oneshot_layer_state(ONESHOT_OTHER_KEY_PRESSED);
         }
@@ -387,7 +389,7 @@ void process_action(keyrecord_t *record, action_t action) {
     uint8_t tap_count = record->tap.count;
 #endif
 
-#ifndef NO_ACTION_ONESHOT
+#if !defined(NO_ACTION_ONESHOT) && !defined(ACTION_MO_OSM_ONLY)
     bool do_release_oneshot = false;
     // notice we only clear the one shot layer if the pressed key is not a modifier.
     if (is_oneshot_layer_active() && event.pressed &&
@@ -409,6 +411,9 @@ void process_action(keyrecord_t *record, action_t action) {
         /* Key and Mods */
         case ACT_LMODS:
         case ACT_RMODS: {
+#ifdef ACTION_MO_OSM_ONLY
+        mods_key:;
+#endif
             uint8_t mods = (action.kind.id == ACT_LMODS) ? action.key.mods : action.key.mods << 4;
             if (event.pressed) {
                 if (mods) {
@@ -439,11 +444,20 @@ void process_action(keyrecord_t *record, action_t action) {
         case ACT_RMODS_TAP: {
 #ifndef NO_ACTION_TAPPING
             uint8_t mods = (action.kind.id == ACT_LMODS_TAP) ? action.key.mods : action.key.mods << 4;
+#    ifndef ACTION_MO_OSM_ONLY
             switch (action.layer_tap.code) {
+#    endif
 #    ifndef NO_ACTION_ONESHOT
+#        ifndef ACTION_MO_OSM_ONLY
                 case MODS_ONESHOT:
+#        endif
                     // Oneshot modifier
                     if (!keymap_config.oneshot_enable) {
+#        ifdef ACTION_MO_OSM_ONLY
+                        // OSM with oneshots disabled is an ordinary modifier action.
+                        action.kind.id -= ACT_LMODS_TAP - ACT_LMODS;
+                        goto mods_key;
+#        else
                         if (event.pressed) {
                             if (mods) {
                                 if (IS_MODIFIER_KEYCODE(action.key.code) || action.key.code == KC_NO) {
@@ -468,6 +482,7 @@ void process_action(keyrecord_t *record, action_t action) {
                                 send_keyboard_report();
                             }
                         }
+#        endif
                     } else {
                         if (event.pressed) {
                             if (tap_count == 0) {
@@ -500,8 +515,11 @@ void process_action(keyrecord_t *record, action_t action) {
                             }
                         }
                     }
+#        ifndef ACTION_MO_OSM_ONLY
                     break;
+#        endif
 #    endif
+#    ifndef ACTION_MO_OSM_ONLY
                 case MODS_TAP_TOGGLE:
                     if (event.pressed) {
                         if (tap_count <= TAPPING_TOGGLE) {
@@ -560,6 +578,7 @@ void process_action(keyrecord_t *record, action_t action) {
                     }
                     break;
             }
+#    endif // ACTION_MO_OSM_ONLY
 #endif // NO_ACTION_TAPPING
         } break;
 #ifdef EXTRAKEY_ENABLE
@@ -580,6 +599,13 @@ void process_action(keyrecord_t *record, action_t action) {
             register_mouse(action.key.code, event.pressed);
             break;
 #ifndef NO_ACTION_LAYER
+#    ifdef ACTION_MO_OSM_ONLY
+        case ACT_LAYER_TAP:
+        case ACT_LAYER_TAP_EXT:
+            event.pressed ? layer_on(action.layer_tap.val) : layer_off(action.layer_tap.val);
+            led_set(host_keyboard_leds());
+            break;
+#    else
         case ACT_LAYER:
             if (action.layer_bitop.on == 0) {
                 /* Default Layer Bitwise Operation */
@@ -748,6 +774,7 @@ void process_action(keyrecord_t *record, action_t action) {
                     break;
             }
             break;
+#    endif // ACTION_MO_OSM_ONLY
 #endif // NO_ACTION_LAYER
 
 #ifdef SWAP_HANDS_ENABLE
@@ -827,7 +854,7 @@ void process_action(keyrecord_t *record, action_t action) {
             break;
     }
 
-#ifndef NO_ACTION_LAYER
+#if !defined(NO_ACTION_LAYER) && !defined(ACTION_MO_OSM_ONLY)
     // if this event is a layer action, update the leds
     switch (action.kind.id) {
         case ACT_LAYER:
@@ -902,7 +929,7 @@ void process_action(keyrecord_t *record, action_t action) {
 #    endif
 #endif
 
-#ifndef NO_ACTION_ONESHOT
+#if !defined(NO_ACTION_ONESHOT) && !defined(ACTION_MO_OSM_ONLY)
     /* Because we switch layers after a oneshot event, we need to release the
      * key before we leave the layer or no key up event will be generated.
      */
@@ -1152,17 +1179,28 @@ bool is_tap_record(keyrecord_t *record) {
         return false;
     }
 
-#if defined(COMBO_ENABLE) || defined(REPEAT_KEY_ENABLE)
+#if defined(ACTION_MO_OSM_ONLY) && !defined(MAGIC_ENABLE)
+#    if defined(COMBO_ENABLE) || defined(REPEAT_KEY_ENABLE)
+    if (record->keycode) {
+        return IS_QK_ONE_SHOT_MOD(record->keycode);
+    }
+#    endif
+    keypos_t key = record->event.key;
+    const uint16_t keycode = keymap_key_to_keycode(layer_switch_get_layer(key), key);
+    return IS_QK_ONE_SHOT_MOD(keycode);
+#else
+#    if defined(COMBO_ENABLE) || defined(REPEAT_KEY_ENABLE)
     action_t action;
     if (record->keycode) {
         action = action_for_keycode(record->keycode);
     } else {
         action = layer_switch_get_action(record->event.key);
     }
-#else
+#    else
     action_t action = layer_switch_get_action(record->event.key);
-#endif
+#    endif
     return is_tap_action(action);
+#endif
 }
 
 /** \brief Utilities for actions. (FIXME: Needs better description)
@@ -1170,6 +1208,10 @@ bool is_tap_record(keyrecord_t *record) {
  * FIXME: Needs documentation.
  */
 bool is_tap_action(action_t action) {
+#ifdef ACTION_MO_OSM_ONLY
+    // OSM is the only decoded tap action; MO always holds.
+    return action.kind.id == ACT_LMODS_TAP || action.kind.id == ACT_RMODS_TAP;
+#else
     switch (action.kind.id) {
         case ACT_LMODS_TAP:
         case ACT_RMODS_TAP:
@@ -1191,6 +1233,7 @@ bool is_tap_action(action_t action) {
             return false;
     }
     return false;
+#endif
 }
 
 uint16_t get_tap_keycode(uint16_t keycode) {

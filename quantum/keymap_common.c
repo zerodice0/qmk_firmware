@@ -41,6 +41,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #    include "process_midi.h"
 #endif
 
+#if defined(ACTION_MO_OSM_ONLY) && (defined(NO_ACTION_LAYER) || defined(NO_ACTION_TAPPING) || defined(NO_ACTION_ONESHOT) || defined(SWAP_HANDS_ENABLE) || defined(DYNAMIC_KEYMAP_ENABLE) || defined(COMBO_ENABLE) || defined(ENCODER_MAP_ENABLE) || defined(DIP_SWITCH_MAP_ENABLE))
+#    error "ACTION_MO_OSM_ONLY requires a static keymap as the only keycode source, with layer, tapping and oneshot support and without Swap Hands"
+#endif
+
 extern keymap_config_t keymap_config;
 
 /* converts key to action */
@@ -88,6 +92,7 @@ action_t action_for_keycode(uint16_t keycode) {
             action.code = ACTION_MODS_KEY(mod_config(QK_MODS_GET_MODS(keycode)), keycode_config(QK_MODS_GET_BASIC_KEYCODE(keycode))); // adds modifier to key
 #endif                                                                                                    // LEGACY_MAGIC_HANDLING
             break;
+#ifndef ACTION_MO_OSM_ONLY
         case QK_LAYER_TAP ... QK_LAYER_TAP_MAX:
 #if !defined(NO_ACTION_LAYER) && !defined(NO_ACTION_TAPPING)
 #    ifdef LEGACY_MAGIC_HANDLING
@@ -107,11 +112,15 @@ action_t action_for_keycode(uint16_t keycode) {
             action_layer = QK_TO_GET_LAYER(keycode);
             action.code  = ACTION_LAYER_GOTO(action_layer);
             break;
+#endif
+#endif
+#ifndef NO_ACTION_LAYER
         case QK_MOMENTARY ... QK_MOMENTARY_MAX:;
             // Momentary action_layer
             action_layer = QK_MOMENTARY_GET_LAYER(keycode);
             action.code  = ACTION_LAYER_MOMENTARY(action_layer);
             break;
+#    ifndef ACTION_MO_OSM_ONLY
         case QK_DEF_LAYER ... QK_DEF_LAYER_MAX:;
             // Set default action_layer
             action_layer = QK_DEF_LAYER_GET_LAYER(keycode);
@@ -122,8 +131,9 @@ action_t action_for_keycode(uint16_t keycode) {
             action_layer = QK_TOGGLE_LAYER_GET_LAYER(keycode);
             action.code  = ACTION_LAYER_TOGGLE(action_layer);
             break;
+#    endif
 #endif
-#ifndef NO_ACTION_ONESHOT
+#if !defined(NO_ACTION_ONESHOT) && !defined(ACTION_MO_OSM_ONLY)
         case QK_ONE_SHOT_LAYER ... QK_ONE_SHOT_LAYER_MAX:;
             // OSL(action_layer) - One-shot action_layer
             action_layer = QK_ONE_SHOT_LAYER_GET_LAYER(keycode);
@@ -139,7 +149,8 @@ action_t action_for_keycode(uint16_t keycode) {
             action.code = ACTION_MODS_ONESHOT(mod);
 #endif // defined(NO_ACTION_TAPPING) || defined(NO_ACTION_ONESHOT)
             break;
-#ifndef NO_ACTION_LAYER
+#ifndef ACTION_MO_OSM_ONLY
+#    ifndef NO_ACTION_LAYER
         case QK_LAYER_TAP_TOGGLE ... QK_LAYER_TAP_TOGGLE_MAX:
 #    ifndef NO_ACTION_TAPPING
             action.code = ACTION_LAYER_TAP_TOGGLE(QK_LAYER_TAP_TOGGLE_GET_LAYER(keycode));
@@ -186,6 +197,7 @@ action_t action_for_keycode(uint16_t keycode) {
 #    endif // LEGACY_MAGIC_HANDLING
             break;
 #endif
+#endif // ACTION_MO_OSM_ONLY
 
         default:
             action.code = ACTION_NO;
