@@ -47,6 +47,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #    define MATRIX_INPUT_PRESSED_STATE 0
 #endif
 
+#ifdef MATRIX_IDLE_COL2ROW
+#    if !defined(__AVR_ATmega32U4__) || defined(DIRECT_PINS) || DIODE_DIRECTION != COL2ROW || MATRIX_INPUT_PRESSED_STATE != 0 || !defined(MATRIX_ROW_PINS) || !defined(MATRIX_COL_PINS)
+#        error "MATRIX_IDLE_COL2ROW needs the ATmega32U4 active-low COL2ROW matrix"
+#    endif
+extern bool debounce_is_busy(void);
+extern bool matrix_idle_columns_high(void);
+extern void matrix_idle_select_rows(bool selected);
+static bool idle_rows;
+#endif
+
 #ifdef DIRECT_PINS
 static SPLIT_MUTABLE pin_t direct_pins[MATRIX_ROWS_PER_HAND][MATRIX_COLS] = DIRECT_PINS;
 #elif (DIODE_DIRECTION == ROW2COL) || (DIODE_DIRECTION == COL2ROW)
@@ -298,6 +308,9 @@ void matrix_init(void) {
 
     // initialize key pins
     matrix_init_pins();
+#ifdef MATRIX_IDLE_COL2ROW
+    idle_rows = false;
+#endif
 
     // initialize matrix state: all keys off
     memset(matrix, 0, sizeof(matrix));
@@ -316,29 +329,88 @@ __attribute__((weak)) bool transport_master_if_connected(matrix_row_t master_mat
 }
 #endif
 
+#ifdef MATRIX_IDLE_COL2ROW
+static void matrix_enter_idle_if_clear(const matrix_row_t *cooked) {
+    if (debounce_is_busy()) {
+        return;
+    }
+    for (uint8_t row = 0; row < MATRIX_ROWS_PER_HAND; ++row) {
+        if (raw_matrix[row] | cooked[row]) {
+            return;
+        }
+    }
+
+    matrix_idle_select_rows(true);
+    matrix_output_select_delay();
+    idle_rows = true;
+}
+#endif
+
 uint8_t matrix_scan(void) {
+#ifdef MATRIX_IDLE_COL2ROW
+    bool changed = false;
+    if (idle_rows) {
+        if (matrix_idle_columns_high()) {
+            goto post_scan;
+        }
+        matrix_idle_select_rows(false);
+        // The column that woke us can still be low after its row floats.
+        matrix_output_unselect_delay(0, true);
+        idle_rows = false;
+    }
+    for (uint8_t row = 0; row < MATRIX_ROWS_PER_HAND; ++row) {
+        const matrix_row_t previous = raw_matrix[row];
+        matrix_read_cols_on_row(raw_matrix, row);
+        changed |= raw_matrix[row] != previous;
+    }
+#else
     matrix_row_t curr_matrix[MATRIX_ROWS] = {0};
 
-#if defined(DIRECT_PINS) || (DIODE_DIRECTION == COL2ROW)
+#    if defined(DIRECT_PINS) || (DIODE_DIRECTION == COL2ROW)
     // Set row, read cols
     for (uint8_t current_row = 0; current_row < MATRIX_ROWS_PER_HAND; current_row++) {
         matrix_read_cols_on_row(curr_matrix, current_row);
     }
-#elif (DIODE_DIRECTION == ROW2COL)
+#    elif (DIODE_DIRECTION == ROW2COL)
     // Set col, read rows
     matrix_row_t row_shifter = MATRIX_ROW_SHIFTER;
     for (uint8_t current_col = 0; current_col < MATRIX_COLS; current_col++, row_shifter <<= 1) {
         matrix_read_rows_on_col(curr_matrix, current_col, row_shifter);
     }
-#endif
+#    endif
 
     bool changed = memcmp(raw_matrix, curr_matrix, sizeof(curr_matrix)) != 0;
     if (changed) memcpy(raw_matrix, curr_matrix, sizeof(curr_matrix));
+#endif
 
 #ifdef SPLIT_KEYBOARD
+#    ifdef MATRIX_IDLE_COL2ROW
+#        ifdef SPLIT_KEY_ORDER
+    const bool master = is_keyboard_master();
+    matrix_row_t *cooked = master ? order_cooked : matrix + thisHand;
+    changed = debounce(raw_matrix, cooked, changed);
+    if (master && changed) split_key_order_local_edge();
+    // Publish target edges before an ISR can certify a clear idle matrix.
+    changed |= matrix_post_scan();
+    if (!master || !split_key_order_pending()) matrix_enter_idle_if_clear(cooked);
+    return changed;
+post_scan:
+    changed |= matrix_post_scan();
+#        else
+    changed = debounce(raw_matrix, matrix + thisHand, changed);
+    matrix_enter_idle_if_clear(matrix + thisHand);
+post_scan:
+    changed |= matrix_post_scan();
+#        endif
+#    else
     changed = debounce(raw_matrix, matrix + thisHand, changed) | matrix_post_scan();
+#    endif
 #else
     changed = debounce(raw_matrix, matrix, changed);
+#    ifdef MATRIX_IDLE_COL2ROW
+    matrix_enter_idle_if_clear(matrix);
+post_scan:
+#    endif
     matrix_scan_kb();
 #endif
     return (uint8_t)changed;
