@@ -295,7 +295,15 @@ static inline bool rgb_matrix_check_finished_leds(uint8_t led_idx) {
 extern rgb_config_t rgb_matrix_config;
 
 extern uint32_t     g_rgb_timer;
-extern led_config_t g_led_config;
+#ifdef RGB_MATRIX_LED_CONFIG_PROGMEM
+#    if !defined(__AVR__) || !defined(__FLASH)
+#        error "RGB_MATRIX_LED_CONFIG_PROGMEM requires AVR-GCC named address spaces"
+#    endif
+#    define RGB_MATRIX_LED_CONFIG_STORAGE const __flash
+#else
+#    define RGB_MATRIX_LED_CONFIG_STORAGE
+#endif
+extern RGB_MATRIX_LED_CONFIG_STORAGE led_config_t g_led_config;
 #ifdef RGB_MATRIX_KEYREACTIVE_ENABLED
 extern last_hit_t g_last_hit_tracker;
 #endif

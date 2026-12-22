@@ -377,16 +377,23 @@ ifneq ($(COMMUNITY_POST_CONFIG_H),)
 endif
 
 CONFIG_H += $(INTERMEDIATE_OUTPUT)/src/info_config.h
-KEYBOARD_SRC += $(INTERMEDIATE_OUTPUT)/src/default_keyboard.c
+ifeq ($(strip $(RGB_MATRIX_LED_CONFIG_PROGMEM)), yes)
+    OPT_DEFS += -DRGB_MATRIX_LED_CONFIG_PROGMEM
+    DEFAULT_KEYBOARD_C := $(INTERMEDIATE_OUTPUT)/src/default_keyboard_progmem.c
+    GENERATE_KEYBOARD_C_FLAGS := --rgb-matrix-progmem
+else
+    DEFAULT_KEYBOARD_C := $(INTERMEDIATE_OUTPUT)/src/default_keyboard.c
+endif
+KEYBOARD_SRC += $(DEFAULT_KEYBOARD_C)
 
 $(INTERMEDIATE_OUTPUT)/src/info_config.h: $(DD_CONFIG_FILES)
 	@$(SILENT) || printf "$(MSG_GENERATING) $@" | $(AWK_CMD)
 	$(eval CMD=$(QMK_BIN) generate-config-h --quiet --keyboard $(KEYBOARD) --output $(INTERMEDIATE_OUTPUT)/src/info_config.h)
 	@$(BUILD_CMD)
 
-$(INTERMEDIATE_OUTPUT)/src/default_keyboard.c: $(DD_CONFIG_FILES)
+$(DEFAULT_KEYBOARD_C): $(DD_CONFIG_FILES)
 	@$(SILENT) || printf "$(MSG_GENERATING) $@" | $(AWK_CMD)
-	$(eval CMD=$(QMK_BIN) generate-keyboard-c --quiet --keyboard $(KEYBOARD) --output $(INTERMEDIATE_OUTPUT)/src/default_keyboard.c)
+	$(eval CMD=$(QMK_BIN) generate-keyboard-c --quiet --keyboard $(KEYBOARD) $(GENERATE_KEYBOARD_C_FLAGS) --output $@)
 	@$(BUILD_CMD)
 
 $(INTERMEDIATE_OUTPUT)/src/default_keyboard.h: $(DD_CONFIG_FILES)
@@ -394,7 +401,7 @@ $(INTERMEDIATE_OUTPUT)/src/default_keyboard.h: $(DD_CONFIG_FILES)
 	$(eval CMD=$(QMK_BIN) generate-keyboard-h --quiet --keyboard $(KEYBOARD) --include $(FOUND_KEYBOARD_H) --output $(INTERMEDIATE_OUTPUT)/src/default_keyboard.h)
 	@$(BUILD_CMD)
 
-generated-files: $(INTERMEDIATE_OUTPUT)/src/info_config.h $(INTERMEDIATE_OUTPUT)/src/default_keyboard.c $(INTERMEDIATE_OUTPUT)/src/default_keyboard.h
+generated-files: $(INTERMEDIATE_OUTPUT)/src/info_config.h $(DEFAULT_KEYBOARD_C) $(INTERMEDIATE_OUTPUT)/src/default_keyboard.h
 
 generated-files: $(INTERMEDIATE_OUTPUT)/src/info_deps.d
 

@@ -13,14 +13,14 @@ from qmk.path import normpath
 from qmk.constants import GPL2_HEADER_C_LIKE, GENERATED_HEADER_C_LIKE, JOYSTICK_AXES
 
 
-def _gen_led_configs(info_data):
+def _gen_led_configs(info_data, rgb_matrix_progmem=False):
     lines = []
 
     if 'layout' in info_data.get('rgb_matrix', {}):
         lines.append('#ifdef RGB_MATRIX_ENABLE')
         lines.append('#include "rgb_matrix.h"')
         lines.append('')
-        lines.extend(_gen_led_config(info_data, 'rgb_matrix'))
+        lines.extend(_gen_led_config(info_data, 'rgb_matrix', rgb_matrix_progmem))
         lines.extend(_gen_led_duplicate_config(info_data, 'rgb_matrix'))
         lines.append('#endif')
         lines.append('')
@@ -37,7 +37,7 @@ def _gen_led_configs(info_data):
     return lines
 
 
-def _gen_led_config(info_data, config_type):
+def _gen_led_config(info_data, config_type, progmem=False):
     """Convert info.json content to g_led_config
     """
     cols = info_data['matrix_size']['cols']
@@ -57,7 +57,8 @@ def _gen_led_config(info_data, config_type):
         pos.append(f'{{{led_data.get("x", 0)}, {led_data.get("y", 0)}}}')
         flags.append(str(led_data.get('flags', 0)))
 
-    lines.append('__attribute__ ((weak)) led_config_t g_led_config = {')
+    storage = 'RGB_MATRIX_LED_CONFIG_STORAGE ' if progmem else ''
+    lines.append(f'__attribute__ ((weak)) {storage}led_config_t g_led_config = {{')
     lines.append('  {')
     for line in matrix:
         lines.append(f'    {{ {", ".join(line)} }},')
@@ -308,6 +309,7 @@ def _gen_chordal_hold_layout(info_data):
 @cli.argument('-o', '--output', arg_only=True, type=normpath, help='File to write to')
 @cli.argument('-q', '--quiet', arg_only=True, action='store_true', help="Quiet mode, only output error messages")
 @cli.argument('-kb', '--keyboard', arg_only=True, type=keyboard_folder, completer=keyboard_completer, required=True, help='Keyboard to generate keyboard.c for.')
+@cli.argument('--rgb-matrix-progmem', arg_only=True, action='store_true', help='Generate the RGB Matrix LED layout with its flash storage qualifier.')
 @cli.subcommand('Used by the make system to generate keyboard.c from info.json', hidden=True)
 def generate_keyboard_c(cli):
     """Generates the keyboard.h file.
@@ -317,7 +319,7 @@ def generate_keyboard_c(cli):
     # Build the layouts.h file.
     keyboard_c_lines = [GPL2_HEADER_C_LIKE, GENERATED_HEADER_C_LIKE, '#include QMK_KEYBOARD_H', '']
 
-    keyboard_c_lines.extend(_gen_led_configs(kb_info_json))
+    keyboard_c_lines.extend(_gen_led_configs(kb_info_json, cli.args.rgb_matrix_progmem))
     keyboard_c_lines.extend(_gen_matrix_mask(kb_info_json))
     keyboard_c_lines.extend(_gen_joystick_axes(kb_info_json))
     keyboard_c_lines.extend(_gen_chordal_hold_layout(kb_info_json))
