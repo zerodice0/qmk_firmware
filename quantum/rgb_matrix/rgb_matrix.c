@@ -349,8 +349,48 @@ static uint8_t rgb_effect_to_render(void) {
             ) ? RGB_MATRIX_NONE : rgb_matrix_config.mode;
 }
 
+#    ifdef SPLIT_MATRIX_NOTIFY
+bool rgb_matrix_notify_static(void) {
+    return rgb_effect_is_static(rgb_effect_to_render());
+}
+#    endif
+
 static bool rgb_static_config_matches(void) {
     return memcmp(&rgb_static_config, &rgb_matrix_config, sizeof(rgb_static_config)) == 0;
+}
+#endif
+
+#ifdef KEYBOARD_IDLE_SCHEDULER
+#    ifndef RGB_MATRIX_SKIP_STATIC_FRAMES
+#        error "KEYBOARD_IDLE_SCHEDULER requires static RGB frame detection"
+#    endif
+#    ifdef SPLIT_MATRIX_NOTIFY
+__attribute__((noinline)) // Shared by maintenance scheduling and the sparse idle check.
+#    endif
+bool rgb_matrix_idle_config_changed(void) {
+    if (dirty_rgb_matrix || rgb_static_dirty) return true;
+    if (rgb_last_effect == RGB_MATRIX_NONE) {
+        return rgb_matrix_config.enable != rgb_last_enable || rgb_matrix_config.flags != rgb_effect_params.flags;
+    }
+    return !rgb_static_config_matches();
+}
+
+uint8_t rgb_matrix_idle_budget(void) {
+    if (rgb_task_state != SYNCING || rgb_matrix_idle_config_changed()) return 0;
+    const uint8_t effect = rgb_effect_to_render();
+    if (effect != rgb_last_effect) return 0;
+    if (effect == RGB_MATRIX_NONE) return 100;
+    if (!rgb_effect_is_static(effect)) return 0;
+
+    const uint32_t elapsed = sync_timer_elapsed32(g_rgb_timer);
+    if (elapsed >= RGB_MATRIX_STATIC_REFRESH_MS) return 0;
+    uint32_t remaining = RGB_MATRIX_STATIC_REFRESH_MS - elapsed;
+#    if RGB_MATRIX_TIMEOUT > 0
+    const uint32_t activity = last_input_activity_elapsed();
+    if (activity > RGB_MATRIX_TIMEOUT) return 0;
+    if (remaining > RGB_MATRIX_TIMEOUT - activity + 1) remaining = RGB_MATRIX_TIMEOUT - activity + 1;
+#    endif
+    return remaining < 100 ? remaining : 100;
 }
 #endif
 

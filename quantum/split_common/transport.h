@@ -41,6 +41,48 @@ void transport_slave(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]);
 
 bool transport_execute_transaction(int8_t id, const void *initiator2target_buf, uint16_t initiator2target_length, void *target2initiator_buf, uint16_t target2initiator_length);
 
+#ifdef SPLIT_MATRIX_NOTIFY
+#    ifndef SPLIT_CONNECTION_CHECK_TIMEOUT
+#        define SPLIT_CONNECTION_CHECK_TIMEOUT 48
+#    endif
+#    ifndef SPLIT_MAX_CONNECTION_ERRORS
+#        define SPLIT_MAX_CONNECTION_ERRORS 24
+#    endif
+#    define NOTIFY_PENDING  0x80
+#    define NOTIFY_SEQ_MASK 0x1f
+#    define NOTIFY_RESYNC   0xff
+uint8_t split_notify_idle_budget(uint16_t now);
+bool split_notify_reuse_matrix(void);
+bool split_notify_skip_sleep(void);
+void split_notify_copy_matrix(matrix_row_t *matrix);
+void split_notify_serial_pulse(void);
+bool split_notify_serial_pending(void);
+void split_notify_serial_clear(void);
+void split_notify_matrix_ack(uint8_t ack);
+void split_notify_matrix_probe(void);
+#endif
+
+#ifdef SPLIT_KEY_ORDER
+#    include <avr/io.h>
+#    define NOTIFY_ORDER_COMPACT 0x40 // Local ACK argument flag, distinct from the sequence
+extern volatile uint16_t split_key_order_scan_at;
+extern uint16_t split_key_order_link_at;
+extern matrix_row_t order_cooked[MATRIX_ROWS / 2];
+
+static inline uint16_t split_key_order_clock(void) {
+    // AVR's low read latches the high byte. No ISR uses TCNT3 on the master,
+    // and the target's scan code reads it with interrupts masked.
+    return TCNT3;
+}
+
+bool split_key_order_idle_rows(void);
+bool split_key_order_idle_clear(void);
+bool split_key_order_pending(void);
+void split_key_order_waking(bool waking);
+void split_key_order_local_edge(void);
+bool split_key_order_publish(matrix_row_t local[], matrix_row_t remote[], const matrix_row_t slave[], bool connected);
+#endif
+
 #ifdef ENCODER_ENABLE
 #    include "encoder.h"
 #endif // ENCODER_ENABLE
@@ -54,7 +96,14 @@ bool transport_execute_transaction(int8_t id, const void *initiator2target_buf, 
 #endif // RGBLIGHT_ENABLE
 
 typedef struct _split_slave_matrix_sync_t {
+#ifdef SPLIT_MATRIX_NOTIFY
+    uint8_t      sequence;
+#else
     uint8_t      checksum;
+#endif
+#ifdef SPLIT_KEY_ORDER
+    uint8_t scan_age, edge_age;
+#endif
     matrix_row_t matrix[(MATRIX_ROWS) / 2];
 } split_slave_matrix_sync_t;
 
@@ -154,6 +203,10 @@ typedef struct _split_shared_memory_t {
 #endif // USE_I2C
 
     split_slave_matrix_sync_t smatrix;
+#ifdef SPLIT_MATRIX_NOTIFY
+    uint8_t smatrix_ack;
+    uint8_t smatrix_probe;
+#endif
 
 #ifdef SPLIT_TRANSPORT_MIRROR
     split_master_matrix_sync_t mmatrix;

@@ -57,6 +57,17 @@ extern void matrix_idle_select_rows(bool selected);
 static bool idle_rows;
 #endif
 
+#ifdef SPLIT_KEY_ORDER
+#    include <util/atomic.h>
+bool split_key_order_idle_rows(void) {
+    return idle_rows;
+}
+
+bool split_key_order_idle_clear(void) {
+    return idle_rows && matrix_idle_columns_high();
+}
+#endif
+
 #ifdef DIRECT_PINS
 static SPLIT_MUTABLE pin_t direct_pins[MATRIX_ROWS_PER_HAND][MATRIX_COLS] = DIRECT_PINS;
 #elif (DIODE_DIRECTION == ROW2COL) || (DIODE_DIRECTION == COL2ROW)
@@ -347,16 +358,27 @@ static void matrix_enter_idle_if_clear(const matrix_row_t *cooked) {
 #endif
 
 uint8_t matrix_scan(void) {
+#ifdef SPLIT_KEY_ORDER
+    // The target may read Timer3 from the notifier ISR. Protect the latch.
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        split_key_order_scan_at = split_key_order_clock();
+    }
+#endif
 #ifdef MATRIX_IDLE_COL2ROW
     bool changed = false;
     if (idle_rows) {
         if (matrix_idle_columns_high()) {
             goto post_scan;
         }
+#    ifdef SPLIT_KEY_ORDER
+        idle_rows = false;
+#    endif
         matrix_idle_select_rows(false);
         // The column that woke us can still be low after its row floats.
         matrix_output_unselect_delay(0, true);
+#    ifndef SPLIT_KEY_ORDER
         idle_rows = false;
+#    endif
     }
     for (uint8_t row = 0; row < MATRIX_ROWS_PER_HAND; ++row) {
         const matrix_row_t previous = raw_matrix[row];

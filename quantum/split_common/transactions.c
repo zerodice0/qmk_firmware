@@ -104,6 +104,9 @@ void slave_rpc_exec_callback(uint8_t initiator2target_buffer_size, const void *i
 // Helpers
 
 static bool transaction_handler_master(matrix_row_t master_matrix[], matrix_row_t slave_matrix[], const char *prefix, bool (*handler)(matrix_row_t master_matrix[], matrix_row_t slave_matrix[])) {
+#ifdef SPLIT_MATRIX_NOTIFY
+    return handler(master_matrix, slave_matrix);
+#else
     int num_retries = is_transport_connected() ? 10 : 1;
     for (int iter = 1; iter <= num_retries; ++iter) {
         if (iter > 1) {
@@ -117,12 +120,18 @@ static bool transaction_handler_master(matrix_row_t master_matrix[], matrix_row_
     }
     dprintf("Failed to execute %s\n", prefix);
     return false;
+#endif
 }
 
+#ifdef SPLIT_MATRIX_NOTIFY
+// Ancillary sync failures must not disconnect a working matrix connection.
+#    define TRANSACTION_HANDLER_MASTER(prefix) (void)transaction_handler_master(master_matrix, slave_matrix, #prefix, &prefix##_handlers_master)
+#else
 #define TRANSACTION_HANDLER_MASTER(prefix)                                                                              \
     do {                                                                                                                \
         if (!transaction_handler_master(master_matrix, slave_matrix, #prefix, &prefix##_handlers_master)) return false; \
     } while (0)
+#endif
 
 /**
  * @brief Constructs a transaction handler that doesn't acquire a lock to the
@@ -184,6 +193,9 @@ inline static bool send_if_data_mismatch(int8_t trans_id, uint32_t *last_update,
 ////////////////////////////////////////////////////
 // Slave matrix
 
+#ifdef SPLIT_MATRIX_NOTIFY
+#    include "matrix_notify.inc"
+#else
 static bool slave_matrix_handlers_master(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
     static uint32_t     last_update                    = 0;
     static matrix_row_t last_matrix[(MATRIX_ROWS) / 2] = {0}; // last successfully-read matrix, so we can replicate if there are checksum errors
@@ -211,6 +223,7 @@ static void slave_matrix_handlers_slave(matrix_row_t master_matrix[], matrix_row
     [GET_SLAVE_MATRIX_CHECKSUM] = trans_target2initiator_initializer(smatrix.checksum), \
     [GET_SLAVE_MATRIX_DATA]     = trans_target2initiator_initializer(smatrix.matrix),
 // clang-format on
+#endif
 
 ////////////////////////////////////////////////////
 // Master matrix
@@ -300,16 +313,35 @@ static void encoder_handlers_slave_drain(uint8_t initiator2target_buffer_size, c
 ////////////////////////////////////////////////////
 // Sync timer
 
+#ifdef SPLIT_MATRIX_NOTIFY
+#    if defined(RGB_MATRIX_ENABLE) && defined(RGB_MATRIX_SKIP_STATIC_FRAMES)
+bool rgb_matrix_notify_static(void);
+#    endif
+static uint16_t split_sync_interval(void) {
+#    if defined(RGB_MATRIX_ENABLE) && defined(RGB_MATRIX_SKIP_STATIC_FRAMES)
+    if (rgb_matrix_notify_static()) return 1000;
+#    endif
+    return FORCED_SYNC_THROTTLE_MS;
+}
+#endif
+
 #ifndef DISABLE_SYNC_TIMER
 
 static bool sync_timer_handlers_master(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
     static uint32_t last_update = 0;
 
     bool okay = true;
+#ifdef SPLIT_MATRIX_NOTIFY
+    if ((notify_refresh & NOTIFY_REFRESH_TIMER) || timer_elapsed32(last_update) >= split_sync_interval()) {
+#else
     if (timer_elapsed32(last_update) >= FORCED_SYNC_THROTTLE_MS) {
+#endif
         uint32_t sync_timer = sync_timer_read32() + SYNC_TIMER_OFFSET;
         okay &= transport_write(PUT_SYNC_TIMER, &sync_timer, sizeof(sync_timer));
         if (okay) {
+#ifdef SPLIT_MATRIX_NOTIFY
+            notify_refresh &= ~NOTIFY_REFRESH_TIMER;
+#endif
             last_update = timer_read32();
         }
     }
@@ -581,11 +613,28 @@ static void led_matrix_handlers_slave(matrix_row_t master_matrix[], matrix_row_t
 #if defined(RGB_MATRIX_ENABLE) && defined(RGB_MATRIX_SPLIT)
 
 static bool rgb_matrix_handlers_master(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
+#ifdef SPLIT_MATRIX_NOTIFY
+    static bool retry;
+    static uint16_t last_attempt;
+#endif
     static uint32_t   last_update = 0;
     rgb_matrix_sync_t rgb_matrix_sync;
     memcpy(&rgb_matrix_sync.rgb_matrix, &rgb_matrix_config, sizeof(rgb_config_t));
     rgb_matrix_sync.rgb_suspend_state = rgb_matrix_get_suspend_state();
+#ifdef SPLIT_MATRIX_NOTIFY
+    if ((notify_refresh & NOTIFY_REFRESH_RGB) || retry || memcmp(&rgb_matrix_sync, &split_shmem->rgb_matrix_sync, sizeof(rgb_matrix_sync)) || timer_elapsed32(last_update) >= split_sync_interval()) {
+        const uint16_t now = timer_read();
+        if (retry && now == last_attempt) return false;
+        last_attempt = now;
+        retry = !transport_write(PUT_RGB_MATRIX, &rgb_matrix_sync, sizeof(rgb_matrix_sync));
+        if (retry) return false;
+        notify_refresh &= ~NOTIFY_REFRESH_RGB;
+        last_update = timer_read32();
+    }
+    return true;
+#else
     return send_if_data_mismatch(PUT_RGB_MATRIX, &last_update, &rgb_matrix_sync, &split_shmem->rgb_matrix_sync, sizeof(rgb_matrix_sync));
+#endif
 }
 
 static void rgb_matrix_handlers_slave(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {

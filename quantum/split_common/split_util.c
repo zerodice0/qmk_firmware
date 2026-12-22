@@ -232,6 +232,13 @@ bool is_transport_connected(void) {
 }
 
 bool transport_master_if_connected(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
+#ifdef SPLIT_MATRIX_NOTIFY
+    // A throttled attempt is not a successful transaction; do not clear the error count.
+    if (split_notify_reuse_matrix()) {
+        split_notify_copy_matrix(slave_matrix);
+        return is_transport_connected();
+    }
+#endif
 #if SPLIT_MAX_CONNECTION_ERRORS > 0 && SPLIT_CONNECTION_CHECK_TIMEOUT > 0
     // Throttle transaction attempts if target doesn't seem to be connected
     // Without this, a solo half becomes unusable due to constant read timeouts

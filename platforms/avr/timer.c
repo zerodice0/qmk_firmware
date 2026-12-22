@@ -67,6 +67,14 @@ void timer_init(void) {
     OCR0A  = TIMER_RAW_TOP;
     TIMSK0 = _BV(OCIE0A);
 #endif
+#ifdef SPLIT_KEY_ORDER
+#    if !defined(SPLIT_MATRIX_NOTIFY) || !defined(MATRIX_IDLE_COL2ROW) || defined(AUDIO_ENABLE) || defined(BACKLIGHT_ENABLE) || defined(SLEEP_LED_ENABLE)
+#        error "SPLIT_KEY_ORDER needs the AVR notifier, idle matrix and exclusive Timer3"
+#    endif
+    // Free running (64 us per count), with no interrupts. Timer0 can lose
+    // compare ticks while RGB or serial holds interrupts off.
+    TCCR3B = _BV(CS32) | _BV(CS30);
+#endif
 }
 
 /** \brief timer clear

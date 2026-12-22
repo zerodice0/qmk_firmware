@@ -120,6 +120,9 @@
 #        error invalid SOFT_SERIAL_PIN value
 #    endif
 
+#    ifdef SPLIT_MATRIX_NOTIFY
+#        include "serial_open_drain.inc"
+#    else
 #    define ALWAYS_INLINE __attribute__((always_inline))
 #    define NO_INLINE __attribute__((noinline))
 #    define _delay_sub_us(x) __builtin_avr_delay_cycles(x)
@@ -509,6 +512,7 @@ bool soft_serial_transaction(int sstd_index) {
     sei();
     return true;
 }
+#    endif // SPLIT_MATRIX_NOTIFY
 #else
 #    ifndef USE_I2C
 #        error SOFT_SERIAL_PIN or USE_I2C is required but has not been defined.

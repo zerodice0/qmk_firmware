@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Included by transactions.c for the AVR open-drain change notification link.
+#include <util/atomic.h>
+
+#define NOTIFY_HEARTBEAT_MS 80
+#define NOTIFY_HELD_POLL_MS 8
+#define NOTIFY_RETRY_MS 1
+#define NOTIFY_MAX_AGE_MS 120
+#define NOTIFY_RING_SIZE 16
+#define NOTIFY_REFRESH_TIMER 1
+#define NOTIFY_REFRESH_RGB 2
+
+STATIC_ASSERT(MATRIX_ROWS <= 32 && MATRIX_COLS <= 8, "Notification events need at most 16 local rows and 8 columns");
+
+// A snapshot stays immutable until the master echoes its sequence. Keep the
+// intervening edges, even if a key is already up when the master finally reads.
+// Lease expiry or overflow drops the history, not the current held state.
+static matrix_row_t notify_live[MATRIX_ROWS / 2];
+static uint8_t notify_ring[NOTIFY_RING_SIZE];
+static uint8_t notify_head, notify_size;
+static bool notify_synced;
+static volatile uint16_t notify_last_contact;
+static uint16_t notify_last_pulse;
+
+static uint16_t notify_last_poll;
+static uint8_t notify_ack = NOTIFY_RESYNC;
+static bool notify_retry;
+static bool notify_held;
+static uint8_t notify_refresh;
+
+#ifdef SPLIT_KEY_ORDER
+#    define ORDER_MAX_WAIT 100 // 6.4 ms in Timer3 ticks
+#    define ORDER_UNKNOWN UINT8_MAX
+#    define ORDER_SCAN_UNKNOWN 0x7f
+#    define ORDER_MORE 0x80
+#    define ORDER_REFRESH_MS 1000
+// The two roles are exclusive. On the target preserve a timestamp per queued
+// edge; on the initiator preserve the first local snapshot while it waits.
+static union {
+    struct {
+        uint16_t stamp[NOTIFY_RING_SIZE], edge, scan;
+        bool timed, stale;
+    } target;
+    struct {
+        matrix_row_t local[MATRIX_ROWS / 2];
+        uint16_t local_at, changed_at, remote_at, last_full;
+        bool local_pending, overflow, covered, poll_now;
+        bool remote_pending, remote_timed, ready, waking, fresh;
+    } master;
+} order;
+matrix_row_t order_cooked[MATRIX_ROWS / 2];
+volatile uint16_t split_key_order_scan_at;
+uint16_t split_key_order_link_at;
+
+static uint8_t order_age(uint16_t now, uint16_t then) {
+    const uint16_t age = now - then;
+    return age < ORDER_UNKNOWN ? age : ORDER_UNKNOWN;
+}
+
+bool split_key_order_pending(void) {
+    return order.master.local_pending || order.master.remote_pending;
+}
+
+void split_key_order_waking(bool waking) {
+    order.master.waking = waking;
+    order.master.ready = false;
+    order.master.poll_now = !waking;
+}
+
+static void order_queue_local(uint16_t stamp) {
+    memcpy(order.master.local, order_cooked, sizeof(order.master.local));
+    order.master.local_at = stamp;
+    order.master.local_pending = true;
+    order.master.covered = !order.master.ready;
+    order.master.poll_now = true;
+}
+
+void split_key_order_local_edge(void) {
+    const uint16_t now = split_key_order_clock();
+    if (!order.master.local_pending) {
+        order_queue_local(now);
+    } else {
+        // Keep the first snapshot intact even if the new scan releases a key
+        // in it. Publish the old snapshot, then reuse its slot for this scan.
+        order.master.changed_at = now;
+        order.master.overflow = true;
+    }
+}
+
+static bool order_wants_poll(void) {
+    return order.master.ready && !order.master.waking && order.master.local_pending &&
+           !order.master.covered && !order.master.remote_pending;
+}
+
+static void order_receive(bool full_rows, uint16_t now) {
+    const uint8_t seq = split_shmem->smatrix.sequence & NOTIFY_SEQ_MASK;
+    const uint8_t scan = split_shmem->smatrix.scan_age;
+    const uint8_t scan_age = scan & ~ORDER_MORE;
+    const uint8_t edge_age = split_shmem->smatrix.edge_age;
+    const uint16_t anchor = split_key_order_link_at;
+    if (order.master.local_pending && order.master.ready) {
+        // The watermark alone cannot cover older entries behind this reply.
+        order.master.covered = !(scan & ORDER_MORE) && scan_age != ORDER_SCAN_UNKNOWN &&
+                               (int16_t)(anchor - scan_age - order.master.local_at) > 1;
+    }
+    if (seq != notify_ack) {
+        order.master.remote_pending = true;
+        order.master.remote_at = anchor - edge_age;
+        order.master.remote_timed = edge_age != ORDER_UNKNOWN && order.master.ready && !order.master.waking;
+    }
+    order.master.ready = !order.master.waking;
+    order.master.fresh = full_rows;
+    if (full_rows) order.master.last_full = now;
+}
+
+static void order_publish_local(matrix_row_t local[]) {
+    if (order.master.overflow) {
+        memcpy(local, order.master.local, sizeof(order.master.local));
+        order.master.overflow = false;
+        order_queue_local(order.master.changed_at);
+        return;
+    }
+
+    // Preserve QMK's existing row/column order within a single local scan.
+    bool emitted = false;
+    for (uint8_t row = 0; row < MATRIX_ROWS / 2; ++row) {
+        const matrix_row_t diff = local[row] ^ order.master.local[row];
+        if (!diff) continue;
+        if (emitted) return;
+        const matrix_row_t edge = diff & -diff;
+        local[row] ^= edge;
+        emitted = true;
+        if (diff != edge) return;
+    }
+    order.master.local_pending = false;
+}
+
+bool split_key_order_publish(matrix_row_t local[], matrix_row_t remote[], const matrix_row_t slave[], bool connected) {
+    bool changed = false;
+    if (!connected) {
+        // Do not republish the old snapshot before the new session is read.
+        order.master.ready = false;
+        order.master.remote_pending = false;
+        order.master.fresh = false;
+        notify_ack = NOTIFY_RESYNC;
+        for (uint8_t row = 0; row < MATRIX_ROWS / 2; ++row) {
+            changed |= remote[row] != 0;
+            remote[row] = 0;
+        }
+    } else if (order.master.fresh) {
+        order.master.fresh = false;
+        // The full snapshot can repair a bad published row even if no new
+        // edge changed its sequence. A repair has no event timestamp.
+        if (!order.master.remote_pending && memcmp(remote, slave, sizeof(order.master.local))) {
+            order.master.remote_pending = true;
+            order.master.remote_timed = false;
+        }
+    }
+    if (!split_key_order_pending()) return changed;
+    if (order.master.waking) {
+        // The suspend code records the entire matrix as wakeup keys.
+        if (order.master.remote_pending) {
+            order.master.remote_pending = false;
+            notify_ack = split_shmem->smatrix.sequence & NOTIFY_SEQ_MASK;
+            memcpy(remote, slave, sizeof(order.master.local));
+        }
+        if (order.master.local_pending) {
+            // A press held since before suspend can meet its release here.
+            // Show the press first, then queue the newer snapshot.
+            memcpy(local, order.master.local, sizeof(order.master.local));
+            order.master.local_pending = false;
+            if (order.master.overflow) {
+                order.master.overflow = false;
+                order_queue_local(order.master.changed_at);
+            }
+        }
+        return true;
+    }
+    const uint16_t now = split_key_order_clock();
+    const bool local_wait = connected && order.master.ready &&
+                            !(order.master.remote_pending && !order.master.remote_timed) &&
+                            (uint16_t)(now - order.master.local_at) < ORDER_MAX_WAIT;
+    // Equal quantized timestamps have no recoverable order. Prefer the edge
+    // already in flight from the peer instead of defaulting to the USB half.
+    const bool remote_first = order.master.remote_pending &&
+                              (!order.master.local_pending ||
+                               (local_wait && order.master.remote_timed && (int16_t)(order.master.remote_at - order.master.local_at) <= 0));
+    if (!order.master.overflow && remote_first) {
+        // If the reply includes something newer than our last scan, give our
+        // scanner one chance to discover older local input before ACKing it.
+        if (order.master.remote_timed && (int16_t)(split_key_order_scan_at - order.master.remote_at) <= 1 &&
+            (uint16_t)(now - split_key_order_link_at) < ORDER_MAX_WAIT) return changed;
+        order.master.remote_pending = false;
+        notify_ack = split_shmem->smatrix.sequence & NOTIFY_SEQ_MASK;
+        if (memcmp(remote, slave, sizeof(order.master.local))) {
+            memcpy(remote, slave, sizeof(order.master.local));
+            return true;
+        }
+    }
+    if (order.master.local_pending && (order.master.overflow || !local_wait || order.master.covered ||
+                                      (order.master.remote_pending && order.master.remote_timed))) {
+        order_publish_local(local);
+        return true;
+    }
+    return changed;
+}
+#endif
+
+static void notify_refresh_peer(void) {
+    notify_refresh = NOTIFY_REFRESH_TIMER | NOTIFY_REFRESH_RGB;
+}
+
+void split_notify_copy_matrix(matrix_row_t *matrix) {
+    memcpy(matrix, split_shmem->smatrix.matrix, sizeof(split_shmem->smatrix.matrix));
+}
+
+static uint16_t notify_poll_interval(void) {
+    if (!is_transport_connected()) return SPLIT_CONNECTION_CHECK_TIMEOUT;
+    if (notify_retry || (split_shmem->smatrix.sequence & NOTIFY_PENDING) || split_notify_serial_pending()) return NOTIFY_RETRY_MS;
+#ifdef SPLIT_KEY_ORDER
+    if (order_wants_poll()) return NOTIFY_RETRY_MS;
+#endif
+    return notify_held ? NOTIFY_HELD_POLL_MS : NOTIFY_HEARTBEAT_MS;
+}
+
+static bool split_notify_master_due(uint16_t now) {
+#ifdef SPLIT_KEY_ORDER
+    if (order.master.poll_now && (order_wants_poll() ||
+                                  (!order.master.ready && !order.master.waking && !order.master.local_pending && is_transport_connected()))) return true;
+#endif
+    return TIMER_DIFF_16(now, notify_last_poll) >= notify_poll_interval();
+}
+
+bool split_notify_skip_sleep(void) {
+    // INT0 can have been serviced while the main loop was already awake.
+    return split_notify_serial_pending() && (!is_keyboard_master() || split_notify_master_due(timer_read()));
+}
+
+bool split_notify_reuse_matrix(void) {
+    return notify_retry && !split_notify_master_due(timer_read());
+}
+
+static bool slave_matrix_handlers_master(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
+    const uint16_t now = timer_read();
+    if (split_notify_master_due(now)
+#ifdef SPLIT_KEY_ORDER
+        && !order.master.remote_pending
+#endif
+    ) {
+        notify_last_poll = now;
+        const bool connected = is_transport_connected();
+        // A held remote key needs a prompt release even if LED output masks
+        // more than one alert. Read the state directly on the shorter cadence.
+        bool full = !connected || notify_retry || notify_held || split_notify_serial_pending() || (split_shmem->smatrix.sequence & NOTIFY_PENDING);
+#ifdef SPLIT_KEY_ORDER
+        // Normal key traffic can use shorter replies. Periodically repair
+        // even an unchanged sequence whose rows were corrupted in transit.
+        const bool refresh_rows = !order.master.ready || TIMER_DIFF_16(now, order.master.last_full) >= ORDER_REFRESH_MS;
+        full |= refresh_rows || order_wants_poll();
+        order.master.poll_now = false;
+#endif
+        if (!full) {
+            if (!transport_exec(GET_SLAVE_MATRIX_CHECKSUM)) {
+                notify_retry = true;
+                goto done;
+            }
+            const uint8_t status = split_shmem->smatrix_probe;
+            full = status & NOTIFY_PENDING;
+            if (status == NOTIFY_RESYNC) {
+                notify_ack = NOTIFY_RESYNC;
+#ifdef SPLIT_KEY_ORDER
+                order.master.ready = false;
+#endif
+                notify_refresh_peer();
+            }
+        }
+        if (full) {
+            uint8_t ack = connected ? notify_ack : NOTIFY_RESYNC;
+#ifdef SPLIT_KEY_ORDER
+            if (!refresh_rows && ack != NOTIFY_RESYNC) ack |= NOTIFY_ORDER_COMPACT;
+#endif
+            bool okay = transport_write(GET_SLAVE_MATRIX_DATA, &ack, sizeof(ack));
+            // Give a 34-LED WS2812 flush (about 1 ms) time to finish before
+            // the first retry. Interrupts remain enabled during this wait.
+            // Subsequent failures return to the normal retry cadence.
+            if (!okay && connected && !notify_retry) {
+                wait_us(1000);
+                okay = transport_write(GET_SLAVE_MATRIX_DATA, &ack, sizeof(ack));
+            }
+            notify_retry = !okay;
+            if (okay) {
+                if (!connected) notify_refresh_peer();
+#ifdef SPLIT_KEY_ORDER
+                order_receive(ack == NOTIFY_RESYNC || !(ack & NOTIFY_ORDER_COMPACT) ||
+                                  (split_shmem->smatrix.sequence & NOTIFY_PENDING), now);
+#else
+                notify_ack = split_shmem->smatrix.sequence & NOTIFY_SEQ_MASK;
+#endif
+                notify_held = false;
+                for (uint8_t row = 0; row < MATRIX_ROWS / 2; ++row) notify_held |= split_shmem->smatrix.matrix[row] != 0;
+            }
+        }
+    }
+done:
+    split_notify_copy_matrix(slave_matrix);
+    return !notify_retry;
+}
+
+static uint8_t notify_advance(uint8_t seq) {
+    if (!notify_size) {
+#ifdef SPLIT_KEY_ORDER
+        // All queued history was acknowledged; future edges have fresh ages.
+        order.target.stale = false;
+        order.target.timed = false;
+#endif
+        return seq & NOTIFY_SEQ_MASK;
+    }
+    const uint8_t edge = notify_ring[notify_head];
+#ifdef SPLIT_KEY_ORDER
+    order.target.edge = order.target.stamp[notify_head];
+    order.target.timed = true;
+#endif
+    notify_head = (notify_head + 1) & (NOTIFY_RING_SIZE - 1);
+    --notify_size;
+    split_shmem->smatrix.matrix[edge >> 3] ^= (matrix_row_t)1 << (edge & 7);
+    return ((seq + 1) & NOTIFY_SEQ_MASK) | NOTIFY_PENDING;
+}
+
+// Called only by the target ISR. A heartbeat cannot renew an expired lease.
+void split_notify_matrix_probe(void) {
+    const uint16_t now = timer_read();
+    if (notify_synced && (uint16_t)(now - notify_last_contact) < NOTIFY_MAX_AGE_MS) {
+        split_shmem->smatrix_probe = split_shmem->smatrix.sequence & NOTIFY_PENDING;
+        notify_last_contact = now;
+    } else {
+        split_shmem->smatrix_probe = NOTIFY_RESYNC;
+    }
+}
+
+// Called only from the target ISR after validating the complete request.
+void split_notify_matrix_ack(uint8_t ack) {
+    const uint16_t now = timer_read();
+    uint8_t seq = split_shmem->smatrix.sequence;
+    if (!notify_synced || ack == NOTIFY_RESYNC || (uint16_t)(now - notify_last_contact) >= NOTIFY_MAX_AGE_MS) {
+        notify_synced = true;
+        notify_size = 0;
+#ifdef SPLIT_KEY_ORDER
+        order.target.timed = false;
+        order.target.stale = false;
+#endif
+        memcpy(split_shmem->smatrix.matrix, notify_live, sizeof(notify_live));
+        seq = ((ack + 1) & NOTIFY_SEQ_MASK) | NOTIFY_PENDING;
+#ifdef SPLIT_WATCHDOG_ENABLE
+        split_shmem->watchdog_pinged = true;
+#endif
+    } else if (ack == (seq & NOTIFY_SEQ_MASK)) {
+        seq = notify_advance(seq);
+    }
+    split_shmem->smatrix.sequence = seq;
+    notify_last_contact = now;
+#ifdef SPLIT_KEY_ORDER
+    const uint16_t anchor = split_key_order_clock();
+    // The all-rows-low idle detector can certify a scan without waiting for
+    // the target's next Timer0 wake. If any column is low, require a full scan.
+    uint8_t scan_age = order_age(anchor, order.target.scan);
+    if (split_key_order_idle_rows()) scan_age = split_key_order_idle_clear() ? 0 : ORDER_SCAN_UNKNOWN;
+    if (scan_age > ORDER_SCAN_UNKNOWN) scan_age = ORDER_SCAN_UNKNOWN;
+    split_shmem->smatrix.scan_age = scan_age | (notify_size ? ORDER_MORE : 0);
+    const uint8_t edge_age = order.target.timed ? order_age(anchor, order.target.edge) : ORDER_UNKNOWN;
+    // An unacknowledged event can outlive the capture counter during a
+    // one-way failure. Once its age saturates, do not revive wrapped times.
+    if (order.target.timed && edge_age == ORDER_UNKNOWN) order.target.stale = true;
+    split_shmem->smatrix.edge_age = order.target.stale ? ORDER_UNKNOWN : edge_age;
+#endif
+}
+
+#ifdef KEYBOARD_IDLE_SCHEDULER
+uint8_t split_notify_idle_budget(uint16_t now) {
+    if (is_keyboard_master()) {
+#ifdef SPLIT_KEY_ORDER
+        if (split_key_order_pending()) return 0;
+#endif
+        const uint16_t interval = notify_poll_interval();
+        const uint16_t elapsed = TIMER_DIFF_16(now, notify_last_poll);
+        if (elapsed >= interval) return 0;
+        return interval - elapsed < 100 ? interval - elapsed : 100;
+    }
+    if (split_shmem->smatrix.sequence & NOTIFY_PENDING) return TIMER_DIFF_16(now, notify_last_pulse) < NOTIFY_RETRY_MS;
+    return 100;
+}
+#endif
+
+static void slave_matrix_handlers_slave(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        split_notify_serial_clear();
+        if (memcmp(notify_live, slave_matrix, sizeof(notify_live))) {
+#ifdef SPLIT_KEY_ORDER
+            const uint16_t stamp = split_key_order_clock();
+#endif
+            // Preserve edge order relative to the last recorded state. Each
+            // queued entry toggles exactly one bit of the published snapshot.
+            if (notify_synced) {
+                for (uint8_t row = 0; row < MATRIX_ROWS / 2; ++row) {
+                    uint8_t diff = notify_live[row] ^ slave_matrix[row];
+                    for (uint8_t col = 0; diff; ++col, diff >>= 1) {
+                        if (!(diff & 1)) continue;
+                        if (notify_size == NOTIFY_RING_SIZE) {
+                            notify_synced = false;
+                            break;
+                        }
+#ifdef SPLIT_KEY_ORDER
+                        order.target.stamp[(notify_head + notify_size) & (NOTIFY_RING_SIZE - 1)] = stamp;
+#endif
+                        notify_ring[(notify_head + notify_size++) & (NOTIFY_RING_SIZE - 1)] = (row << 3) | col;
+                    }
+                    if (!notify_synced) break;
+                }
+            }
+            memcpy(notify_live, slave_matrix, sizeof(notify_live));
+            if (!notify_synced) {
+                // Ask the reader for a fresh snapshot; no stale edges to replay.
+                split_shmem->smatrix.sequence = NOTIFY_PENDING;
+            } else if (!(split_shmem->smatrix.sequence & NOTIFY_PENDING)) {
+                // There is no outstanding read: publish the first edge now.
+                split_shmem->smatrix.sequence = notify_advance(split_shmem->smatrix.sequence);
+            }
+        }
+#ifdef SPLIT_KEY_ORDER
+        order.target.scan = split_key_order_scan_at;
+#endif
+        if (timer_elapsed(notify_last_contact) >= NOTIFY_MAX_AGE_MS) {
+            notify_synced = false;
+            notify_size = 0;
+            split_shmem->smatrix.sequence &= NOTIFY_SEQ_MASK;
+        }
+    }
+    if ((split_shmem->smatrix.sequence & NOTIFY_PENDING) && timer_elapsed(notify_last_pulse) >= NOTIFY_RETRY_MS) {
+        notify_last_pulse = timer_read();
+        split_notify_serial_pulse();
+    }
+}
+
+#define TRANSACTIONS_SLAVE_MATRIX_MASTER() do { if (!slave_matrix_handlers_master(master_matrix, slave_matrix)) return false; } while (0)
+#define TRANSACTIONS_SLAVE_MATRIX_SLAVE() slave_matrix_handlers_slave(master_matrix, slave_matrix)
+#define TRANSACTIONS_SLAVE_MATRIX_REGISTRATIONS \
+    [GET_SLAVE_MATRIX_CHECKSUM] = trans_target2initiator_initializer(smatrix_probe), \
+    [GET_SLAVE_MATRIX_DATA] = {1, offsetof(split_shared_memory_t, smatrix_ack), sizeof(split_slave_matrix_sync_t), offsetof(split_shared_memory_t, smatrix)},

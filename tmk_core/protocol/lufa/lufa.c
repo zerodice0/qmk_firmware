@@ -51,6 +51,9 @@
 #include "lufa.h"
 #include "usb_device_state.h"
 #include <util/atomic.h>
+#ifdef SPLIT_KEY_ORDER
+#    include "transport.h"
+#endif
 
 #ifdef VIRTSER_ENABLE
 #    include "virtser.h"
@@ -827,6 +830,9 @@ void protocol_post_init(void) {
 void protocol_pre_task(void) {
 #if !defined(NO_USB_STARTUP_CHECK)
     if (USB_DeviceState == DEVICE_STATE_Suspended) {
+#    ifdef SPLIT_KEY_ORDER
+        split_key_order_waking(true);
+#    endif
         dprintln("suspending keyboard");
         while (USB_DeviceState == DEVICE_STATE_Suspended) {
             suspend_power_down();
@@ -849,6 +855,9 @@ void protocol_pre_task(void) {
             }
         }
         suspend_wakeup_init();
+#    ifdef SPLIT_KEY_ORDER
+        split_key_order_waking(false);
+#    endif
     }
 #endif
 }
