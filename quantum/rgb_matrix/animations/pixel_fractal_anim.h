@@ -8,7 +8,12 @@ RGB_MATRIX_EFFECT(PIXEL_FRACTAL)
 
 static bool PIXEL_FRACTAL(effect_params_t *params) {
 #        define MID_COL ((MATRIX_COLS + 1) / 2)
-    static bool     led[MATRIX_ROWS][MID_COL];
+#        ifdef RGB_MATRIX_PIXEL_FRACTAL_BITS
+    STATIC_ASSERT(MID_COL <= sizeof(matrix_row_t) * 8, "Pixel Fractal row does not fit in a mask");
+    static matrix_row_t led[MATRIX_ROWS];
+#        else
+    static bool led[MATRIX_ROWS][MID_COL];
+#        endif
     static uint32_t wait_timer = 0;
 
     if (params->init) {
@@ -23,7 +28,11 @@ static bool PIXEL_FRACTAL(effect_params_t *params) {
         for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
             // Light columns outward from center, mirroring each side
             for (uint8_t col = 0; col < MID_COL; ++col) {
+#        ifdef RGB_MATRIX_PIXEL_FRACTAL_BITS
+                rgb_t   index_rgb = (led[row] & (MATRIX_ROW_SHIFTER << col)) ? rgb : (rgb_t){0, 0, 0};
+#        else
                 rgb_t   index_rgb = led[row][col] ? rgb : (rgb_t){0, 0, 0};
+#        endif
                 uint8_t l_idx     = g_led_config.matrix_co[row][col];
                 uint8_t r_idx     = g_led_config.matrix_co[row][MATRIX_COLS - 1 - col];
                 if (l_idx >= led_min && l_idx < led_max && HAS_ANY_FLAGS(g_led_config.flags[l_idx], params->flags)) {
@@ -38,8 +47,12 @@ static bool PIXEL_FRACTAL(effect_params_t *params) {
         // Advance state and reset timer only on the final LED range iteration
         if (!rgb_matrix_check_finished_leds(led_max)) {
             for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
+#        ifdef RGB_MATRIX_PIXEL_FRACTAL_BITS
+                led[row] = (led[row] >> 1) | ((random8() & 3) ? 0 : MATRIX_ROW_SHIFTER << (MID_COL - 1));
+#        else
                 memmove(led[row], led[row] + 1, (MID_COL - 1) * sizeof(bool));
                 led[row][MID_COL - 1] = !(random8() & 3);
+#        endif
             }
             wait_timer = g_rgb_timer + 3000 / scale16by8(qadd8(rgb_matrix_config.speed, 16), 16);
         }

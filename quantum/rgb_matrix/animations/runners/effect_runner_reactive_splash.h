@@ -12,9 +12,18 @@ bool effect_runner_reactive_splash(uint8_t start, effect_params_t* params, react
         RGB_MATRIX_TEST_LED_FLAGS();
         hsv_t hsv = rgb_matrix_config.hsv;
         hsv.v     = 0;
+#ifdef RGB_MATRIX_REACTIVE_INDEX_ONLY
+        const led_point_t point = g_led_config.point[i];
+#endif
         for (uint8_t j = start; j < count; j++) {
-            int16_t  dx   = g_led_config.point[i].x - g_last_hit_tracker.x[j];
-            int16_t  dy   = g_led_config.point[i].y - g_last_hit_tracker.y[j];
+#ifdef RGB_MATRIX_REACTIVE_INDEX_ONLY
+            const led_point_t hit = g_led_config.point[g_last_hit_tracker.index[j]];
+            int16_t dx = point.x - hit.x;
+            int16_t dy = point.y - hit.y;
+#else
+            int16_t dx = g_led_config.point[i].x - g_last_hit_tracker.x[j];
+            int16_t dy = g_led_config.point[i].y - g_last_hit_tracker.y[j];
+#endif
             uint8_t  dist = sqrt16(dx * dx + dy * dy);
             uint16_t tick = scale16by8(g_last_hit_tracker.tick[j], qadd8(rgb_matrix_config.speed, 1));
             hsv           = effect_func(hsv, dx, dy, dist, tick);

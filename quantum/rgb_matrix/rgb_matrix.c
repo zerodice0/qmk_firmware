@@ -22,6 +22,9 @@
 #include "keyboard.h"
 #include "sync_timer.h"
 #include "debug.h"
+#ifdef RGB_MATRIX_PIXEL_FRACTAL_BITS
+#    include "matrix.h"
+#endif
 #include <string.h>
 #include <math.h>
 #include <stdlib.h>
@@ -213,8 +216,10 @@ void rgb_matrix_handle_key_event(uint8_t row, uint8_t col, bool pressed) {
     }
 
     if (last_hit_buffer.count + led_count > LED_HITS_TO_REMEMBER) {
+#    ifndef RGB_MATRIX_REACTIVE_INDEX_ONLY
         memmove(&last_hit_buffer.x[0], &last_hit_buffer.x[led_count], LED_HITS_TO_REMEMBER - led_count);
         memmove(&last_hit_buffer.y[0], &last_hit_buffer.y[led_count], LED_HITS_TO_REMEMBER - led_count);
+#    endif
         memmove(&last_hit_buffer.tick[0], &last_hit_buffer.tick[led_count], (LED_HITS_TO_REMEMBER - led_count) * 2); // 16 bit
         memmove(&last_hit_buffer.index[0], &last_hit_buffer.index[led_count], LED_HITS_TO_REMEMBER - led_count);
         last_hit_buffer.count = LED_HITS_TO_REMEMBER - led_count;
@@ -222,8 +227,10 @@ void rgb_matrix_handle_key_event(uint8_t row, uint8_t col, bool pressed) {
 
     for (uint8_t i = 0; i < led_count; i++) {
         uint8_t index                = last_hit_buffer.count;
+#    ifndef RGB_MATRIX_REACTIVE_INDEX_ONLY
         last_hit_buffer.x[index]     = g_led_config.point[led[i]].x;
         last_hit_buffer.y[index]     = g_led_config.point[led[i]].y;
+#    endif
         last_hit_buffer.index[index] = led[i];
         last_hit_buffer.tick[index]  = 0;
         last_hit_buffer.count++;
