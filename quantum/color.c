@@ -53,7 +53,13 @@ rgb_t hsv_to_rgb_impl(hsv_t hsv, bool use_cie) {
     v = hsv.v;
 #endif
 
-    region    = h * 6 / 255;
+#ifdef HSV_EXACT_NO_DIVISION
+    // floor(6h / 255) for all 256 hue values, including region 6 at h=255.
+    const uint16_t n = h * 6 + 1;
+    region           = (n + (n >> 8)) >> 8;
+#else
+    region = h * 6 / 255;
+#endif
     remainder = (h * 2 - region * 85) * 3;
 
     p = (v * (255 - s)) >> 8;
