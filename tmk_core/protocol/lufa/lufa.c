@@ -237,7 +237,9 @@ void EVENT_USB_Device_Connect(void) {
     if (!USB_IsInitialized) {
         USB_Disable();
         USB_Init();
+#if !defined(LUFA_DISABLE_UNUSED_SOF) || defined(CONSOLE_ENABLE)
         USB_Device_EnableSOFEvents();
+#endif
     }
 }
 
@@ -782,8 +784,11 @@ static void setup_usb(void) {
 
     USB_Init();
 
-    // for console_flush_task
+    // for console_flush_task. In non-console builds the SOF callback is weak
+    // and empty; wakeup, suspend, reset, and endpoint handling are independent.
+#if !defined(LUFA_DISABLE_UNUSED_SOF) || defined(CONSOLE_ENABLE)
     USB_Device_EnableSOFEvents();
+#endif
 }
 
 void protocol_setup(void) {
