@@ -102,6 +102,15 @@ void timer_restore(void) {
  * FIXME: needs doc
  */
 inline uint16_t timer_read(void) {
+#ifdef AVR_TIMER_FAST_ISR
+    uint8_t low, high;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        const volatile uint8_t *const bytes = (const volatile uint8_t *)&timer_count;
+        low = bytes[0];
+        high = bytes[1];
+    }
+    return (uint16_t)high << 8 | low;
+#else
     uint32_t t;
 
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
@@ -109,6 +118,7 @@ inline uint16_t timer_read(void) {
     }
 
     return (t & 0xFFFF);
+#endif
 }
 
 /** \brief timer read32
@@ -131,6 +141,38 @@ inline uint32_t timer_read32(void) {
 #else
 #    define TIMER_INTERRUPT_VECTOR TIMER0_COMP_vect
 #endif
+#ifdef AVR_TIMER_FAST_ISR
+ISR(TIMER_INTERRUPT_VECTOR, ISR_NAKED) {
+    // The timer configuration is unchanged. Carry only on wrap; preserve
+    // every register and keep the four-byte increment atomic.
+    asm volatile(
+        "push r24\n\t"
+        "in r24, __SREG__\n\t"
+        "push r24\n\t"
+        "lds r24, timer_count\n\t"
+        "inc r24\n\t"
+        "sts timer_count, r24\n\t"
+        "brne 1f\n\t"
+        "lds r24, timer_count+1\n\t"
+        "inc r24\n\t"
+        "sts timer_count+1, r24\n\t"
+        "brne 1f\n\t"
+        "lds r24, timer_count+2\n\t"
+        "inc r24\n\t"
+        "sts timer_count+2, r24\n\t"
+        "brne 1f\n\t"
+        "lds r24, timer_count+3\n\t"
+        "inc r24\n\t"
+        "sts timer_count+3, r24\n\t"
+        "1:\n\t"
+        "pop r24\n\t"
+        "out __SREG__, r24\n\t"
+        "pop r24\n\t"
+        "reti\n\t"
+        ::: "memory");
+}
+#else
 ISR(TIMER_INTERRUPT_VECTOR, ISR_NOBLOCK) {
     timer_count++;
 }
+#endif
