@@ -20,6 +20,33 @@
 #include "util.h"
 
 rgb_t hsv_to_rgb_impl(hsv_t hsv, bool use_cie) {
+#ifdef HSV_EXACT_NO_DIVISION
+    uint8_t v = hsv.v;
+#    ifdef USE_CIE1931_CURVE
+    if (use_cie) {
+        v = pgm_read_byte(&CIE1931_CURVE[v]);
+    }
+#    endif
+    if (!hsv.s) return (rgb_t){v, v, v};
+
+    const uint16_t n      = (uint16_t)hsv.h * 6;
+    const uint8_t  region = (n + 1 + (n >> 8)) >> 8;
+    // The remainder is n - region*255; only its low byte is needed.
+    const uint8_t remainder = (uint8_t)n + region;
+    const uint8_t fade      = (region & 1) ? remainder : (uint8_t)~remainder;
+    const uint8_t p         = ((uint16_t)v * (uint8_t)~hsv.s) >> 8;
+    const uint8_t loss      = ((uint16_t)hsv.s * fade) >> 8;
+    const uint8_t middle    = ((uint16_t)v * (uint8_t)~loss) >> 8;
+
+    switch (region) {
+        case 1: return (rgb_t){middle, v, p};
+        case 2: return (rgb_t){p, v, middle};
+        case 3: return (rgb_t){p, middle, v};
+        case 4: return (rgb_t){middle, p, v};
+        case 5: return (rgb_t){v, p, middle};
+        default: return (rgb_t){v, middle, p}; // Regions 0 and 6.
+    }
+#else
     rgb_t    rgb;
     uint8_t  region, remainder, p, q, t;
     uint16_t h, s, v;
@@ -53,13 +80,7 @@ rgb_t hsv_to_rgb_impl(hsv_t hsv, bool use_cie) {
     v = hsv.v;
 #endif
 
-#ifdef HSV_EXACT_NO_DIVISION
-    // floor(6h / 255) for all 256 hue values, including region 6 at h=255.
-    const uint16_t n = h * 6 + 1;
-    region           = (n + (n >> 8)) >> 8;
-#else
-    region = h * 6 / 255;
-#endif
+    region    = h * 6 / 255;
     remainder = (h * 2 - region * 85) * 3;
 
     p = (v * (255 - s)) >> 8;
@@ -101,6 +122,7 @@ rgb_t hsv_to_rgb_impl(hsv_t hsv, bool use_cie) {
     }
 
     return rgb;
+#endif
 }
 
 rgb_t hsv_to_rgb(hsv_t hsv) {

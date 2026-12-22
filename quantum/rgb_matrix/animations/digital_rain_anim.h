@@ -7,6 +7,18 @@ RGB_MATRIX_EFFECT(DIGITAL_RAIN)
 #            define RGB_DIGITAL_RAIN_DROPS 24
 #        endif
 
+static bool digital_rain_spawn(void) {
+#        ifdef RGB_MATRIX_DIGITAL_RAIN_RANDOM16
+    // Keep the state private like rand(): random8() users would desynchronize split halves.
+    static uint16_t seed = 0;
+    seed                 = seed * FASTLED_RAND16_2053 + FASTLED_RAND16_13849;
+    // Double the legacy 15-bit threshold; the 16-bit state spans twice the range.
+    return seed < 2U * (UINT16_MAX / 2 / RGB_DIGITAL_RAIN_DROPS);
+#        else
+    return rand() < RAND_MAX / RGB_DIGITAL_RAIN_DROPS;
+#        endif
+}
+
 bool DIGITAL_RAIN(effect_params_t* params) {
     // algorithm ported from https://github.com/tremby/Kaleidoscope-LEDEffect-DigitalRain
     const uint8_t drop_ticks           = 28;
@@ -27,7 +39,7 @@ bool DIGITAL_RAIN(effect_params_t* params) {
     decay++;
     for (uint8_t col = 0; col < MATRIX_COLS; col++) {
         for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
-            if (row == 0 && drop == 0 && rand() < RAND_MAX / RGB_DIGITAL_RAIN_DROPS) {
+            if (row == 0 && drop == 0 && digital_rain_spawn()) {
                 // top row, pixels have just fallen and we're
                 // making a new rain drop in this column
                 g_rgb_frame_buffer[row][col] = max_intensity;

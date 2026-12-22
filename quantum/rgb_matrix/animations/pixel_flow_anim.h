@@ -5,7 +5,11 @@
 RGB_MATRIX_EFFECT(PIXEL_FLOW)
 #    ifdef RGB_MATRIX_CUSTOM_EFFECT_IMPLS
 
-#        define PIXEL_FLOW_RANDOM_COLOR() ((random8() & 2) ? (rgb_t){0, 0, 0} : rgb_matrix_hsv_to_rgb((hsv_t){random8(), random8_min_max(127, 255), rgb_matrix_config.hsv.v}))
+#        ifdef RGB_MATRIX_COMPACT_EFFECTS
+#            define PIXEL_FLOW_RANDOM_COLOR() ((random8() & 2) ? (rgb_t){0, 0, 0} : rgb_matrix_random_color())
+#        else
+#            define PIXEL_FLOW_RANDOM_COLOR() ((random8() & 2) ? (rgb_t){0, 0, 0} : rgb_matrix_hsv_to_rgb((hsv_t){random8(), random8_min_max(127, 255), rgb_matrix_config.hsv.v}))
+#        endif
 
 static bool PIXEL_FLOW(effect_params_t* params) {
 #        ifdef RGB_MATRIX_PIXEL_FLOW_LOCAL
@@ -29,9 +33,11 @@ static bool PIXEL_FLOW(effect_params_t* params) {
         return false;
     }
 
+#        ifndef RGB_MATRIX_COMPACT_EFFECTS
     inline uint32_t interval(void) {
         return 3000 / scale16by8(qadd8(rgb_matrix_config.speed, 16), 16);
     }
+#        endif
 
     if (params->init) {
         // Clear LEDs and fill the state array
@@ -60,7 +66,12 @@ static bool PIXEL_FLOW(effect_params_t* params) {
 #        endif
     }
 
+#        ifdef RGB_MATRIX_COMPACT_EFFECTS
+    const bool more = rgb_matrix_check_finished_leds(led_max);
+    if (!more) {
+#        else
     if (!rgb_matrix_check_finished_leds(led_max)) {
+#        endif
         // Shift LED state forward
 #        ifdef RGB_MATRIX_PIXEL_FLOW_LOCAL
         const uint8_t count = led_max > first ? led_max - first : 0;
@@ -80,10 +91,18 @@ static bool PIXEL_FLOW(effect_params_t* params) {
         led[led_max - 1] = PIXEL_FLOW_RANDOM_COLOR();
 #        endif
         // Set pulse timer
+#        ifdef RGB_MATRIX_COMPACT_EFFECTS
+        wait_timer = g_rgb_timer + rgb_matrix_pixel_interval();
+#        else
         wait_timer = g_rgb_timer + interval();
+#        endif
     }
 
+#        ifdef RGB_MATRIX_COMPACT_EFFECTS
+    return more;
+#        else
     return rgb_matrix_check_finished_leds(led_max);
+#        endif
 }
 
 #        undef PIXEL_FLOW_RANDOM_COLOR

@@ -13,11 +13,19 @@ RGB_MATRIX_EFFECT(SOLID_REACTIVE_MULTICROSS)
 
 static hsv_t SOLID_REACTIVE_CROSS_math(hsv_t hsv, int16_t dx, int16_t dy, uint8_t dist, uint16_t tick) {
     uint16_t effect = tick + dist;
+#            ifdef RGB_MATRIX_COMPACT_EFFECTS
+    // The runner subtracts byte coordinates, so the absolute differences fit in a byte.
+    const uint8_t x = dx < 0 ? -dx : dx;
+    const uint8_t y = dy < 0 ? -dy : dy;
+    const uint8_t axis = x < y ? x : y;
+    effect += axis > 15 ? 255 : axis * 16;
+#            else
     dx              = dx < 0 ? dx * -1 : dx;
     dy              = dy < 0 ? dy * -1 : dy;
     dx              = dx * 16 > 255 ? 255 : dx * 16;
     dy              = dy * 16 > 255 ? 255 : dy * 16;
     effect += dx > dy ? dy : dx;
+#            endif
     if (effect > 255) effect = 255;
 #            ifdef RGB_MATRIX_SOLID_REACTIVE_GRADIENT_MODE
     hsv.h = scale16by8(g_rgb_timer, qadd8(rgb_matrix_config.speed, 8) >> 4);

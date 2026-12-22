@@ -3,6 +3,9 @@ RGB_MATRIX_EFFECT(GRADIENT_UP_DOWN)
 #    ifdef RGB_MATRIX_CUSTOM_EFFECT_IMPLS
 
 bool GRADIENT_UP_DOWN(effect_params_t* params) {
+#        ifdef RGB_MATRIX_COMPACT_EFFECTS
+    return effect_runner_gradient(params, true);
+#        else
     RGB_MATRIX_USE_LIMITS(led_min, led_max);
 
     hsv_t   hsv   = rgb_matrix_config.hsv;
@@ -16,6 +19,7 @@ bool GRADIENT_UP_DOWN(effect_params_t* params) {
         rgb_matrix_set_color(i, rgb.r, rgb.g, rgb.b);
     }
     return rgb_matrix_check_finished_leds(led_max);
+#        endif
 }
 
 #    endif // RGB_MATRIX_CUSTOM_EFFECT_IMPLS

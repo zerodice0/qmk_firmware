@@ -2,6 +2,9 @@ RGB_MATRIX_EFFECT(SOLID_COLOR)
 #ifdef RGB_MATRIX_CUSTOM_EFFECT_IMPLS
 
 bool SOLID_COLOR(effect_params_t* params) {
+#    ifdef RGB_MATRIX_COMPACT_EFFECTS
+    return effect_runner_uniform(params, rgb_matrix_config.hsv);
+#    else
     RGB_MATRIX_USE_LIMITS(led_min, led_max);
 
     rgb_t rgb = rgb_matrix_hsv_to_rgb(rgb_matrix_config.hsv);
@@ -10,6 +13,7 @@ bool SOLID_COLOR(effect_params_t* params) {
         rgb_matrix_set_color(i, rgb.r, rgb.g, rgb.b);
     }
     return rgb_matrix_check_finished_leds(led_max);
+#    endif
 }
 
 #endif // RGB_MATRIX_CUSTOM_EFFECT_IMPLS

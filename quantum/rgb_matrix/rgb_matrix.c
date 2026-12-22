@@ -26,6 +26,9 @@
 #    include "matrix.h"
 #endif
 #include <string.h>
+#if defined(RGB_MATRIX_COMPACT_EFFECTS) || defined(RGB_MATRIX_COMPACT_CONTROLS)
+#    include <stddef.h>
+#endif
 #include <math.h>
 #include <stdlib.h>
 
@@ -37,12 +40,29 @@ const led_point_t k_rgb_matrix_center = {112, 32};
 const led_point_t k_rgb_matrix_center = RGB_MATRIX_CENTER;
 #endif
 
-__attribute__((weak)) rgb_t rgb_matrix_hsv_to_rgb(hsv_t hsv) {
+#ifndef RGB_MATRIX_COMPACT_EFFECTS
+__attribute__((weak))
+#endif
+rgb_t rgb_matrix_hsv_to_rgb(hsv_t hsv) {
     return hsv_to_rgb(hsv);
 }
 
 // Generic effect runners
 #include "rgb_matrix_runners.inc"
+
+#ifdef RGB_MATRIX_COMPACT_EFFECTS
+#    if defined(ENABLE_RGB_MATRIX_JELLYBEAN_RAINDROPS) || defined(ENABLE_RGB_MATRIX_PIXEL_RAIN) || defined(ENABLE_RGB_MATRIX_PIXEL_FLOW)
+static __attribute__((noinline)) rgb_t rgb_matrix_random_color(void) {
+    hsv_t hsv = {random8(), random8_min_max(127, 255), rgb_matrix_config.hsv.v};
+    return rgb_matrix_hsv_to_rgb(hsv);
+}
+#    endif
+#    if defined(ENABLE_RGB_MATRIX_PIXEL_FLOW) || defined(ENABLE_RGB_MATRIX_PIXEL_FRACTAL)
+static __attribute__((noinline)) uint16_t rgb_matrix_pixel_interval(void) {
+    return 3000U / scale16by8(qadd8(rgb_matrix_config.speed, 16), 16);
+}
+#    endif
+#endif
 
 // ------------------------------------------
 // -----Begin rgb effect includes macros-----
@@ -190,7 +210,10 @@ void rgb_matrix_update_pwm_buffers(void) {
     rgb_matrix_driver.flush();
 }
 
-__attribute__((weak)) int rgb_matrix_led_index(int index) {
+#ifndef RGB_MATRIX_SPLIT_LOCAL_DRIVER
+__attribute__((weak))
+#endif
+int rgb_matrix_led_index(int index) {
 #if defined(RGB_MATRIX_SPLIT)
     const bool index_in_left_side = index < k_rgb_matrix_split[0];
 
@@ -223,7 +246,17 @@ void rgb_matrix_set_color(int index, uint8_t red, uint8_t green, uint8_t blue) {
 }
 
 void rgb_matrix_set_color_all(uint8_t red, uint8_t green, uint8_t blue) {
-#if defined(RGB_MATRIX_SPLIT)
+#ifdef RGB_MATRIX_SPLIT_LOCAL_DRIVER
+#    if !defined(RGB_MATRIX_SPLIT) || !defined(WS2812_LED_COUNT)
+#        error "RGB_MATRIX_SPLIT_LOCAL_DRIVER requires a split and a local LED count"
+#    endif
+    extern void rgb_matrix_split_led_mismatch(void) __attribute__((error("Driver and split LED counts must match")));
+    const uint8_t split[] = RGB_MATRIX_SPLIT;
+    if (split[0] != WS2812_LED_COUNT || split[1] != WS2812_LED_COUNT || RGB_MATRIX_LED_COUNT != 2 * WS2812_LED_COUNT) {
+        rgb_matrix_split_led_mismatch();
+    }
+#endif
+#if defined(RGB_MATRIX_SPLIT) && !defined(RGB_MATRIX_SPLIT_LOCAL_DRIVER)
     for (uint8_t i = 0; i < RGB_MATRIX_LED_COUNT; i++)
         rgb_matrix_set_color(i, red, green, blue);
 #else
@@ -330,8 +363,16 @@ static void rgb_task_timers(void) {
     // Update double buffer last hit timers
 #ifdef RGB_MATRIX_KEYREACTIVE_ENABLED
     uint8_t count = last_hit_buffer.count;
+#    ifdef RGB_MATRIX_REACTIVE_INDEX_ONLY
+    // Preserve the unsigned underflow of the original limit for gaps above UINT16_MAX.
+    const uint16_t limit = deltaTime > UINT16_MAX ? UINT16_MAX : UINT16_MAX - (uint16_t)deltaTime;
+#    endif
     for (uint8_t i = 0; i < count; ++i) {
+#    ifdef RGB_MATRIX_REACTIVE_INDEX_ONLY
+        if (limit < last_hit_buffer.tick[i]) {
+#    else
         if (UINT16_MAX - deltaTime < last_hit_buffer.tick[i]) {
+#    endif
             last_hit_buffer.count--;
             continue;
         }
@@ -428,6 +469,9 @@ static void rgb_task_start(void) {
     g_last_hit_tracker = last_hit_buffer;
 #endif // RGB_MATRIX_KEYREACTIVE_ENABLED
 
+#ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+    rgb_current_effect = rgb_effect_to_render();
+#else
     // Ideally we would also stop sending zeros to the LED driver PWM buffers
     // while suspended and just do a software shutdown. This is a cheap hack for now.
     bool suspend_backlight = suspend_state ||
@@ -438,6 +482,7 @@ static void rgb_task_start(void) {
 
     // Set effect to be renedered
     rgb_current_effect = suspend_backlight || !rgb_matrix_config.enable ? 0 : rgb_matrix_config.mode;
+#endif
 
     // next task
     rgb_task_state = RENDERING;
@@ -798,8 +843,27 @@ uint8_t rgb_matrix_get_val(void) {
     return rgb_matrix_config.hsv.v;
 }
 
+#ifdef RGB_MATRIX_COMPACT_CONTROLS
+static __attribute__((noinline)) void rgb_matrix_adjust_hsv(uint8_t component, uint8_t amount, bool up, bool write_to_eeprom) {
+    if (!rgb_matrix_config.enable) return;
+    uint8_t *channel = (uint8_t *)&rgb_matrix_config.hsv + component;
+    if (component == offsetof(hsv_t, h)) {
+        *channel = up ? *channel + amount : *channel - amount;
+    } else {
+        *channel = up ? qadd8(*channel, amount) : qsub8(*channel, amount);
+    }
+    if (rgb_matrix_config.hsv.v > RGB_MATRIX_MAXIMUM_BRIGHTNESS) rgb_matrix_config.hsv.v = RGB_MATRIX_MAXIMUM_BRIGHTNESS;
+    eeconfig_flag_rgb_matrix(write_to_eeprom);
+    dprintf("rgb matrix set hsv [%s]: %u,%u,%u\n", (write_to_eeprom) ? "EEPROM" : "NOEEPROM", rgb_matrix_config.hsv.h, rgb_matrix_config.hsv.s, rgb_matrix_config.hsv.v);
+}
+#endif
+
 void rgb_matrix_increase_hue_helper(bool write_to_eeprom) {
+#ifdef RGB_MATRIX_COMPACT_CONTROLS
+    rgb_matrix_adjust_hsv(offsetof(hsv_t, h), RGB_MATRIX_HUE_STEP, true, write_to_eeprom);
+#else
     rgb_matrix_sethsv_eeprom_helper(rgb_matrix_config.hsv.h + RGB_MATRIX_HUE_STEP, rgb_matrix_config.hsv.s, rgb_matrix_config.hsv.v, write_to_eeprom);
+#endif
 }
 void rgb_matrix_increase_hue_noeeprom(void) {
     rgb_matrix_increase_hue_helper(false);
@@ -809,7 +873,11 @@ void rgb_matrix_increase_hue(void) {
 }
 
 void rgb_matrix_decrease_hue_helper(bool write_to_eeprom) {
+#ifdef RGB_MATRIX_COMPACT_CONTROLS
+    rgb_matrix_adjust_hsv(offsetof(hsv_t, h), RGB_MATRIX_HUE_STEP, false, write_to_eeprom);
+#else
     rgb_matrix_sethsv_eeprom_helper(rgb_matrix_config.hsv.h - RGB_MATRIX_HUE_STEP, rgb_matrix_config.hsv.s, rgb_matrix_config.hsv.v, write_to_eeprom);
+#endif
 }
 void rgb_matrix_decrease_hue_noeeprom(void) {
     rgb_matrix_decrease_hue_helper(false);
@@ -819,7 +887,11 @@ void rgb_matrix_decrease_hue(void) {
 }
 
 void rgb_matrix_increase_sat_helper(bool write_to_eeprom) {
+#ifdef RGB_MATRIX_COMPACT_CONTROLS
+    rgb_matrix_adjust_hsv(offsetof(hsv_t, s), RGB_MATRIX_SAT_STEP, true, write_to_eeprom);
+#else
     rgb_matrix_sethsv_eeprom_helper(rgb_matrix_config.hsv.h, qadd8(rgb_matrix_config.hsv.s, RGB_MATRIX_SAT_STEP), rgb_matrix_config.hsv.v, write_to_eeprom);
+#endif
 }
 void rgb_matrix_increase_sat_noeeprom(void) {
     rgb_matrix_increase_sat_helper(false);
@@ -829,7 +901,11 @@ void rgb_matrix_increase_sat(void) {
 }
 
 void rgb_matrix_decrease_sat_helper(bool write_to_eeprom) {
+#ifdef RGB_MATRIX_COMPACT_CONTROLS
+    rgb_matrix_adjust_hsv(offsetof(hsv_t, s), RGB_MATRIX_SAT_STEP, false, write_to_eeprom);
+#else
     rgb_matrix_sethsv_eeprom_helper(rgb_matrix_config.hsv.h, qsub8(rgb_matrix_config.hsv.s, RGB_MATRIX_SAT_STEP), rgb_matrix_config.hsv.v, write_to_eeprom);
+#endif
 }
 void rgb_matrix_decrease_sat_noeeprom(void) {
     rgb_matrix_decrease_sat_helper(false);
@@ -839,7 +915,11 @@ void rgb_matrix_decrease_sat(void) {
 }
 
 void rgb_matrix_increase_val_helper(bool write_to_eeprom) {
+#ifdef RGB_MATRIX_COMPACT_CONTROLS
+    rgb_matrix_adjust_hsv(offsetof(hsv_t, v), RGB_MATRIX_VAL_STEP, true, write_to_eeprom);
+#else
     rgb_matrix_sethsv_eeprom_helper(rgb_matrix_config.hsv.h, rgb_matrix_config.hsv.s, qadd8(rgb_matrix_config.hsv.v, RGB_MATRIX_VAL_STEP), write_to_eeprom);
+#endif
 }
 void rgb_matrix_increase_val_noeeprom(void) {
     rgb_matrix_increase_val_helper(false);
@@ -849,7 +929,11 @@ void rgb_matrix_increase_val(void) {
 }
 
 void rgb_matrix_decrease_val_helper(bool write_to_eeprom) {
+#ifdef RGB_MATRIX_COMPACT_CONTROLS
+    rgb_matrix_adjust_hsv(offsetof(hsv_t, v), RGB_MATRIX_VAL_STEP, false, write_to_eeprom);
+#else
     rgb_matrix_sethsv_eeprom_helper(rgb_matrix_config.hsv.h, rgb_matrix_config.hsv.s, qsub8(rgb_matrix_config.hsv.v, RGB_MATRIX_VAL_STEP), write_to_eeprom);
+#endif
 }
 void rgb_matrix_decrease_val_noeeprom(void) {
     rgb_matrix_decrease_val_helper(false);
@@ -912,7 +996,24 @@ void rgb_matrix_set_flags_noeeprom(led_flags_t flags) {
     rgb_matrix_set_flags_eeprom_helper(flags, false);
 }
 
+#ifdef RGB_MATRIX_COMPACT_CONTROLS
+static __attribute__((noinline)) void rgb_matrix_flags_step_by(bool reverse, bool write_to_eeprom) {
+    uint8_t next = 0;
+    for (uint8_t i = 0; i < RGB_MATRIX_FLAG_STEPS_COUNT; i++) {
+        if (rgb_matrix_flag_steps[i] == rgb_matrix_config.flags) {
+            const uint8_t step = reverse ? RGB_MATRIX_FLAG_STEPS_COUNT - 1 : 1;
+            next = ((uint16_t)i + step) % RGB_MATRIX_FLAG_STEPS_COUNT;
+            break;
+        }
+    }
+    rgb_matrix_set_flags_eeprom_helper(rgb_matrix_flag_steps[next], write_to_eeprom);
+}
+#endif
+
 void rgb_matrix_flags_step_helper(bool write_to_eeprom) {
+#ifdef RGB_MATRIX_COMPACT_CONTROLS
+    rgb_matrix_flags_step_by(false, write_to_eeprom);
+#else
     led_flags_t flags = rgb_matrix_get_flags();
 
     uint8_t next = 0;
@@ -924,6 +1025,7 @@ void rgb_matrix_flags_step_helper(bool write_to_eeprom) {
     }
 
     rgb_matrix_set_flags_eeprom_helper(rgb_matrix_flag_steps[next], write_to_eeprom);
+#endif
 }
 
 void rgb_matrix_flags_step_noeeprom(void) {
@@ -935,6 +1037,9 @@ void rgb_matrix_flags_step(void) {
 }
 
 void rgb_matrix_flags_step_reverse_helper(bool write_to_eeprom) {
+#ifdef RGB_MATRIX_COMPACT_CONTROLS
+    rgb_matrix_flags_step_by(true, write_to_eeprom);
+#else
     led_flags_t flags = rgb_matrix_get_flags();
 
     uint8_t next = 0;
@@ -946,6 +1051,7 @@ void rgb_matrix_flags_step_reverse_helper(bool write_to_eeprom) {
     }
 
     rgb_matrix_set_flags_eeprom_helper(rgb_matrix_flag_steps[next], write_to_eeprom);
+#endif
 }
 
 void rgb_matrix_flags_step_reverse_noeeprom(void) {

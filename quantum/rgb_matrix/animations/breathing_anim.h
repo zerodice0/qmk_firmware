@@ -8,7 +8,11 @@ hsv_t BREATHING_math(hsv_t hsv, uint8_t i, uint8_t time) {
 }
 
 bool BREATHING(effect_params_t* params) {
+#        ifdef RGB_MATRIX_COMPACT_EFFECTS
+    return effect_runner_uniform(params, BREATHING_math(rgb_matrix_config.hsv, 0, effect_runner_i_time()));
+#        else
     return effect_runner_i(params, &BREATHING_math);
+#        endif
 }
 
 #    endif // RGB_MATRIX_CUSTOM_EFFECT_IMPLS

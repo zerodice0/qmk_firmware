@@ -22,15 +22,23 @@ static bool PIXEL_FRACTAL(effect_params_t *params) {
     }
 
     RGB_MATRIX_USE_LIMITS(led_min, led_max);
+#        ifdef RGB_MATRIX_COMPACT_EFFECTS
+    const bool more = rgb_matrix_check_finished_leds(led_max);
+#        endif
 
     if (g_rgb_timer > wait_timer) {
         rgb_t rgb = rgb_matrix_hsv_to_rgb(rgb_matrix_config.hsv);
         for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
             // Light columns outward from center, mirroring each side
+#        if defined(RGB_MATRIX_COMPACT_EFFECTS) && defined(RGB_MATRIX_PIXEL_FRACTAL_BITS)
+            matrix_row_t bits = led[row];
+            for (uint8_t col = 0; col < MID_COL; ++col, bits >>= 1) {
+                rgb_t   index_rgb = (bits & 1) ? rgb : (rgb_t){0, 0, 0};
+#        elif defined(RGB_MATRIX_PIXEL_FRACTAL_BITS)
             for (uint8_t col = 0; col < MID_COL; ++col) {
-#        ifdef RGB_MATRIX_PIXEL_FRACTAL_BITS
                 rgb_t   index_rgb = (led[row] & (MATRIX_ROW_SHIFTER << col)) ? rgb : (rgb_t){0, 0, 0};
 #        else
+            for (uint8_t col = 0; col < MID_COL; ++col) {
                 rgb_t   index_rgb = led[row][col] ? rgb : (rgb_t){0, 0, 0};
 #        endif
                 uint8_t l_idx     = g_led_config.matrix_co[row][col];
@@ -45,7 +53,11 @@ static bool PIXEL_FRACTAL(effect_params_t *params) {
         }
 
         // Advance state and reset timer only on the final LED range iteration
+#        ifdef RGB_MATRIX_COMPACT_EFFECTS
+        if (!more) {
+#        else
         if (!rgb_matrix_check_finished_leds(led_max)) {
+#        endif
             for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
 #        ifdef RGB_MATRIX_PIXEL_FRACTAL_BITS
                 led[row] = (led[row] >> 1) | ((random8() & 3) ? 0 : MATRIX_ROW_SHIFTER << (MID_COL - 1));
@@ -54,11 +66,19 @@ static bool PIXEL_FRACTAL(effect_params_t *params) {
                 led[row][MID_COL - 1] = !(random8() & 3);
 #        endif
             }
+#        ifdef RGB_MATRIX_COMPACT_EFFECTS
+            wait_timer = g_rgb_timer + rgb_matrix_pixel_interval();
+#        else
             wait_timer = g_rgb_timer + 3000 / scale16by8(qadd8(rgb_matrix_config.speed, 16), 16);
+#        endif
         }
     }
 
+#        ifdef RGB_MATRIX_COMPACT_EFFECTS
+    return more;
+#        else
     return rgb_matrix_check_finished_leds(led_max);
+#        endif
 }
 #    endif // RGB_MATRIX_CUSTOM_EFFECT_IMPLS
 #endif     // ENABLE_RGB_MATRIX_PIXEL_FRACTAL

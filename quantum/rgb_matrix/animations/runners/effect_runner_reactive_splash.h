@@ -5,9 +5,15 @@
 typedef hsv_t (*reactive_splash_f)(hsv_t hsv, int16_t dx, int16_t dy, uint8_t dist, uint16_t tick);
 
 bool effect_runner_reactive_splash(uint8_t start, effect_params_t* params, reactive_splash_f effect_func) {
+#ifdef RGB_MATRIX_COMPACT_EFFECTS
+    if (start >= g_last_hit_tracker.count) return effect_runner_uniform(params, (hsv_t){0, 0, 0});
+#endif
     RGB_MATRIX_USE_LIMITS(led_min, led_max);
 
     uint8_t count = g_last_hit_tracker.count;
+#ifdef RGB_MATRIX_COMPACT_EFFECTS
+    const uint8_t speed = qadd8(rgb_matrix_config.speed, 1);
+#endif
     for (uint8_t i = led_min; i < led_max; i++) {
         RGB_MATRIX_TEST_LED_FLAGS();
         hsv_t hsv = rgb_matrix_config.hsv;
@@ -25,7 +31,11 @@ bool effect_runner_reactive_splash(uint8_t start, effect_params_t* params, react
             int16_t dy = g_led_config.point[i].y - g_last_hit_tracker.y[j];
 #endif
             uint8_t  dist = sqrt16(dx * dx + dy * dy);
+#ifdef RGB_MATRIX_COMPACT_EFFECTS
+            uint16_t tick = scale16by8(g_last_hit_tracker.tick[j], speed);
+#else
             uint16_t tick = scale16by8(g_last_hit_tracker.tick[j], qadd8(rgb_matrix_config.speed, 1));
+#endif
             hsv           = effect_func(hsv, dx, dy, dist, tick);
         }
         hsv.v     = scale8(hsv.v, rgb_matrix_config.hsv.v);
