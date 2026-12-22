@@ -72,14 +72,20 @@
 #    define USB_WAIT_FOR_ENUMERATION
 #endif
 
+#ifdef LUFA_SHARED_REPORT_CACHE
+report_keyboard_t keyboard_report_sent;
+#else
 static report_keyboard_t keyboard_report_sent;
+#endif
 #if defined(KEYBOARD_IDLE_SCHEDULER) && defined(SPLIT_MATRIX_NOTIFY) && defined(INTERRUPT_CONTROL_ENDPOINT)
 static volatile bool idle_usb_control;
 #endif
 
 /* Host driver */
 static void send_keyboard(report_keyboard_t *report);
+#if !defined(LUFA_COMPACT_HID_REQUESTS) || defined(NKRO_ENABLE)
 static void send_nkro(report_nkro_t *report);
+#endif
 static void send_mouse(report_mouse_t *report);
 static void send_extra(report_extra_t *report);
 #ifdef RAW_ENABLE
@@ -89,7 +95,9 @@ static void send_raw_hid(uint8_t *data, uint8_t length);
 host_driver_t lufa_driver = {
     .keyboard_leds = usb_device_state_get_leds,
     .send_keyboard = send_keyboard,
+#if !defined(LUFA_COMPACT_HID_REQUESTS) || defined(NKRO_ENABLE)
     .send_nkro     = send_nkro,
+#endif
     .send_mouse    = send_mouse,
     .send_extra    = send_extra,
 #ifdef RAW_ENABLE
@@ -412,6 +420,58 @@ void EVENT_USB_Device_ControlRequest(void) {
 #if defined(KEYBOARD_IDLE_SCHEDULER) && defined(SPLIT_MATRIX_NOTIFY) && defined(INTERRUPT_CONTROL_ENDPOINT)
     idle_usb_control = true;
 #endif
+#ifdef LUFA_COMPACT_HID_REQUESTS
+    const bool keyboard = USB_ControlRequest.wIndex == KEYBOARD_INTERFACE;
+    const uint8_t request = USB_ControlRequest.bRequest;
+    switch (USB_ControlRequest.bmRequestType) {
+        case (REQDIR_DEVICETOHOST | REQTYPE_CLASS | REQREC_INTERFACE):
+            if (request == HID_REQ_GetReport) {
+                Endpoint_ClearSETUP();
+                // Keep the empty response for interfaces without a cached report.
+                Endpoint_Write_Control_Stream_LE(&keyboard_report_sent, keyboard ? sizeof(keyboard_report_sent) : 0);
+                Endpoint_ClearOUT();
+            } else if (request == HID_REQ_GetIdle || (request == HID_REQ_GetProtocol && keyboard)) {
+                Endpoint_ClearSETUP();
+                while (!Endpoint_IsINReady()) {}
+                Endpoint_Write_8(request == HID_REQ_GetIdle ? usb_device_state_get_idle_rate() : usb_device_state_get_protocol());
+                Endpoint_ClearIN();
+                Endpoint_ClearStatusStage();
+            }
+            break;
+        case (REQDIR_HOSTTODEVICE | REQTYPE_CLASS | REQREC_INTERFACE):
+            if (request == HID_REQ_SetIdle || (request == HID_REQ_SetProtocol && keyboard)) {
+                Endpoint_ClearSETUP();
+                Endpoint_ClearStatusStage();
+                if (request == HID_REQ_SetIdle) {
+                    usb_device_state_set_idle_rate(USB_ControlRequest.wValue >> 8);
+                } else {
+                    usb_device_state_set_protocol((uint8_t)USB_ControlRequest.wValue);
+                    clear_keyboard();
+                }
+            } else if (request == HID_REQ_SetReport &&
+                       (keyboard
+#    if defined(SHARED_EP_ENABLE) && !defined(KEYBOARD_SHARED_EP)
+                        || USB_ControlRequest.wIndex == SHARED_INTERFACE
+#    endif
+                        )) {
+                Endpoint_ClearSETUP();
+                while (!Endpoint_IsOUTReceived()) {
+                    if (USB_DeviceState == DEVICE_STATE_Unattached) return;
+                }
+                if (Endpoint_BytesInEndpoint() != 2) {
+                    usb_device_state_set_leds(Endpoint_Read_8());
+                } else {
+                    uint8_t report_id = Endpoint_Read_8();
+                    if (report_id == REPORT_ID_KEYBOARD || report_id == REPORT_ID_NKRO) {
+                        usb_device_state_set_leds(Endpoint_Read_8());
+                    }
+                }
+                Endpoint_ClearOUT();
+                Endpoint_ClearStatusStage();
+            }
+            break;
+    }
+#else
     uint8_t *ReportData = NULL;
     uint8_t  ReportSize = 0;
 
@@ -514,6 +574,7 @@ void EVENT_USB_Device_ControlRequest(void) {
 
             break;
     }
+#endif // LUFA_COMPACT_HID_REQUESTS
 
 #ifdef VIRTSER_ENABLE
     CDC_Device_ProcessControlRequest(&cdc_device);
@@ -529,6 +590,11 @@ void EVENT_USB_Device_ControlRequest(void) {
  * FIXME: Needs doc
  */
 static void send_keyboard(report_keyboard_t *report) {
+#ifdef LUFA_SHARED_REPORT_CACHE
+    // SET_PROTOCOL can clear the keyboard from the control ISR during the send.
+    // Its duplicate check must already see the report that is on its way.
+    keyboard_report_sent = *report;
+#endif
     /* If we're in Boot Protocol, don't send any report ID or other funky fields */
     if (usb_device_state_get_protocol() == USB_PROTOCOL_BOOT) {
         send_report(KEYBOARD_IN_EPNUM, &report->mods, 8);
@@ -536,18 +602,22 @@ static void send_keyboard(report_keyboard_t *report) {
         send_report(KEYBOARD_IN_EPNUM, report, KEYBOARD_REPORT_SIZE);
     }
 
+#ifndef LUFA_SHARED_REPORT_CACHE
     keyboard_report_sent = *report;
+#endif
 }
 
 /** \brief Send NKRO
  *
  * FIXME: Needs doc
  */
+#if !defined(LUFA_COMPACT_HID_REQUESTS) || defined(NKRO_ENABLE)
 static void send_nkro(report_nkro_t *report) {
-#ifdef NKRO_ENABLE
+#    ifdef NKRO_ENABLE
     send_report(SHARED_IN_EPNUM, report, sizeof(report_nkro_t));
-#endif
+#    endif
 }
+#endif
 
 /** \brief Send Mouse
  *

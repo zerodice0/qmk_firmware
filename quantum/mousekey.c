@@ -341,8 +341,14 @@ void mousekey_task(void) {
 
     if ((tmpmr.x || tmpmr.y) && timer_elapsed(last_timer_c) > (mousekey_repeat ? mk_interval : mk_delay * 10)) {
         if (mousekey_repeat != UINT8_MAX) mousekey_repeat++;
+#        ifdef MOUSEKEY_COMPACT_ACTION
+        const uint8_t step = move_unit();
+        if (tmpmr.x != 0) mouse_report.x = tmpmr.x > 0 ? step : -step;
+        if (tmpmr.y != 0) mouse_report.y = tmpmr.y > 0 ? step : -step;
+#        else
         if (tmpmr.x != 0) mouse_report.x = move_unit() * ((tmpmr.x > 0) ? 1 : -1);
         if (tmpmr.y != 0) mouse_report.y = move_unit() * ((tmpmr.y > 0) ? 1 : -1);
+#        endif
 
         /* diagonal move [1/sqrt(2)] */
         if (mouse_report.x && mouse_report.y) {
@@ -361,8 +367,14 @@ void mousekey_task(void) {
 
     if ((tmpmr.v || tmpmr.h) && timer_elapsed(last_timer_w) > (mousekey_wheel_repeat ? mk_wheel_interval : mk_wheel_delay * 10)) {
         if (mousekey_wheel_repeat != UINT8_MAX) mousekey_wheel_repeat++;
+#    ifdef MOUSEKEY_COMPACT_ACTION
+        const uint8_t step = wheel_unit();
+        if (tmpmr.v != 0) mouse_report.v = tmpmr.v > 0 ? step : -step;
+        if (tmpmr.h != 0) mouse_report.h = tmpmr.h > 0 ? step : -step;
+#    else
         if (tmpmr.v != 0) mouse_report.v = wheel_unit() * ((tmpmr.v > 0) ? 1 : -1);
         if (tmpmr.h != 0) mouse_report.h = wheel_unit() * ((tmpmr.h > 0) ? 1 : -1);
+#    endif
 
         /* diagonal move [1/sqrt(2)] */
         if (mouse_report.v && mouse_report.h) {
@@ -384,6 +396,47 @@ void mousekey_task(void) {
     memcpy(&mouse_report, &tmpmr, sizeof(tmpmr));
 }
 
+#    ifdef MOUSEKEY_COMPACT_ACTION
+#        if defined(MK_KINETIC_SPEED) || defined(MOUSEKEY_INERTIA) || defined(MOUSEKEY_OVERLAP_RESET) || defined(MOUSE_EXTENDED_REPORT) || defined(WHEEL_EXTENDED_REPORT)
+#            error "MOUSEKEY_COMPACT_ACTION requires 8-bit axes and the standard key transitions"
+#        endif
+
+static void mousekey_update(uint8_t code, bool pressed) {
+    const bool wheel = code >= QK_MOUSE_WHEEL_UP && code <= QK_MOUSE_WHEEL_RIGHT;
+    const uint8_t direction = code - (wheel ? QK_MOUSE_WHEEL_UP : QK_MOUSE_CURSOR_UP);
+    if (direction < 4) {
+        int8_t *axis = direction < 2 ? (wheel ? &mouse_report.v : &mouse_report.y)
+                                     : (wheel ? &mouse_report.h : &mouse_report.x);
+        // Up is negative for the cursor and positive for the wheel; left is always negative.
+        const bool negative = direction == (wheel ? 1 : 0) || direction == 2;
+        if (pressed) {
+            const uint8_t step = wheel ? wheel_unit() : move_unit();
+            *axis = negative ? -step : step;
+        } else if (negative ? *axis < 0 : *axis > 0) {
+            *axis = 0;
+        }
+    } else if (IS_MOUSEKEY_BUTTON(code)) {
+        const uint8_t mask = 1u << (code - QK_MOUSE_BUTTON_1);
+        mouse_report.buttons = pressed ? mouse_report.buttons | mask : mouse_report.buttons & ~mask;
+    } else if (code >= QK_MOUSE_ACCELERATION_0 && code <= QK_MOUSE_ACCELERATION_2) {
+        const uint8_t mask = 1u << (code - QK_MOUSE_ACCELERATION_0);
+        mousekey_accel = pressed ? mousekey_accel | mask : mousekey_accel & ~mask;
+    }
+
+    if (!pressed) {
+        if (!mouse_report.x && !mouse_report.y) mousekey_repeat = 0;
+        if (!mouse_report.v && !mouse_report.h) mousekey_wheel_repeat = 0;
+    }
+}
+
+void mousekey_on(uint8_t code) {
+    mousekey_update(code, true);
+}
+
+void mousekey_off(uint8_t code) {
+    mousekey_update(code, false);
+}
+#    else
 void mousekey_on(uint8_t code) {
 #    ifdef MK_KINETIC_SPEED
     // Start kinetic timer when movement keycodes are pressed
@@ -497,6 +550,7 @@ void mousekey_off(uint8_t code) {
     }
     if (mouse_report.v == 0 && mouse_report.h == 0) mousekey_wheel_repeat = 0;
 }
+#    endif // MOUSEKEY_COMPACT_ACTION
 
 #else /* #ifndef MK_3_SPEED */
 

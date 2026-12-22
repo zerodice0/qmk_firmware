@@ -53,6 +53,10 @@ extern "C" {
 
 extern host_driver_t lufa_driver;
 
+#ifdef LUFA_SHARED_REPORT_CACHE
+extern report_keyboard_t keyboard_report_sent;
+#endif
+
 #ifdef __cplusplus
 }
 #endif

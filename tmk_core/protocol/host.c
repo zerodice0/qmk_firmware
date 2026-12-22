@@ -261,6 +261,26 @@ void host_mouse_send(report_mouse_t *report) {
     (*driver->send_mouse)(report);
 }
 
+#ifdef HOST_SHARED_EXTRA_REPORT
+static __attribute__((noinline)) void host_extra_send(uint16_t usage, uint8_t report_id, uint16_t *last_usage) {
+    if (usage == *last_usage) return;
+    *last_usage = usage;
+
+    host_driver_t *driver = host_get_active_driver();
+    if (!driver || !driver->send_extra) return;
+
+    report_extra_t report = {.report_id = report_id, .usage = usage};
+    (*driver->send_extra)(&report);
+}
+
+void host_system_send(uint16_t usage) {
+    host_extra_send(usage, REPORT_ID_SYSTEM, &last_system_usage);
+}
+
+void host_consumer_send(uint16_t usage) {
+    host_extra_send(usage, REPORT_ID_CONSUMER, &last_consumer_usage);
+}
+#else
 void host_system_send(uint16_t usage) {
     if (usage == last_system_usage) return;
     last_system_usage = usage;
@@ -288,6 +308,7 @@ void host_consumer_send(uint16_t usage) {
     };
     (*driver->send_extra)(&report);
 }
+#endif // HOST_SHARED_EXTRA_REPORT
 
 #ifdef JOYSTICK_ENABLE
 void host_joystick_send(joystick_t *joystick) {

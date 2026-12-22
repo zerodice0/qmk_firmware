@@ -24,6 +24,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "keycode_config.h"
 #include <string.h>
 
+#ifdef LUFA_SHARED_REPORT_CACHE
+#    if !defined(PROTOCOL_LUFA) || defined(KEYBOARD_SHARED_EP) || defined(BLUETOOTH_ENABLE) || defined(CONNECTION_ENABLE) || defined(COMMAND_ENABLE)
+#        error "LUFA_SHARED_REPORT_CACHE requires a dedicated keyboard endpoint and a fixed LUFA host driver"
+#    endif
+#    include "lufa.h"
+#endif
+
 extern keymap_config_t keymap_config;
 
 static uint8_t real_mods = 0;
@@ -305,6 +312,11 @@ void send_6kro_report(void) {
 
 #ifdef PROTOCOL_VUSB
     host_keyboard_send(keyboard_report);
+#elif defined(LUFA_SHARED_REPORT_CACHE)
+    // The LUFA driver also keeps this snapshot for GET_REPORT.
+    if (memcmp(keyboard_report, &keyboard_report_sent, sizeof(report_keyboard_t)) != 0) {
+        host_keyboard_send(keyboard_report);
+    }
 #else
     static report_keyboard_t last_report;
 
