@@ -25,6 +25,9 @@
 #include <util/delay.h>
 #include "ws2812.h"
 #include "pin_defs.h"
+#ifdef WS2812_DEFER_LATCH_WAIT
+#    include "timer.h"
+#endif
 
 #define pinmask(pin) (_BV((pin) & 0xF))
 
@@ -173,10 +176,22 @@ void ws2812_set_color_all(uint8_t red, uint8_t green, uint8_t blue) {
 }
 
 void ws2812_flush(void) {
+#ifdef WS2812_DEFER_LATCH_WAIT
+    static uint16_t last_end;
+    // Unsigned elapsed time handles timer wrap. Allow for both partial
+    // milliseconds and one pending timer interrupt from the previous send.
+    if (timer_elapsed(last_end) < (WS2812_TRST_US + 999UL) / 1000UL + 2) {
+        _delay_us(WS2812_TRST_US);
+    }
+#endif
     uint8_t masklo = ~(pinmask(WS2812_DI_PIN))&PORTx_ADDRESS(WS2812_DI_PIN);
     uint8_t maskhi = pinmask(WS2812_DI_PIN) | PORTx_ADDRESS(WS2812_DI_PIN);
 
     ws2812_sendarray_mask((uint8_t *)ws2812_leds, WS2812_LED_COUNT * sizeof(ws2812_led_t), masklo, maskhi);
 
+#ifdef WS2812_DEFER_LATCH_WAIT
+    last_end = timer_read();
+#else
     _delay_us(WS2812_TRST_US);
+#endif
 }
