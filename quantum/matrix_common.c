@@ -92,9 +92,10 @@ bool matrix_post_scan(void) {
     bool changed = false;
     if (is_keyboard_master()) {
 #ifdef SPLIT_KEY_ORDER
-        matrix_row_t slave_matrix[MATRIX_ROWS_PER_HAND] = {0};
-        const bool connected = transport_master_if_connected(order_cooked, slave_matrix);
-        changed = split_key_order_publish(matrix + thisHand, matrix + thatHand, slave_matrix, connected);
+        // The initiator ISR only records alerts. The foreground owns the last validated reply.
+        matrix_row_t *const remote_snapshot = split_shmem->smatrix.matrix;
+        const bool connected = transport_master_if_connected(order_cooked, remote_snapshot);
+        changed = split_key_order_publish(matrix + thisHand, matrix + thatHand, remote_snapshot, connected);
 #else
         static bool  last_connected                     = false;
         matrix_row_t slave_matrix[MATRIX_ROWS_PER_HAND] = {0};

@@ -31,6 +31,10 @@
 #include "split_util.h"
 #include "synchronization_util.h"
 
+#ifdef SPLIT_MATRIX_NOTIFY
+#    include "serial.h"
+#endif
+
 #ifdef BACKLIGHT_ENABLE
 #    include "backlight.h"
 #endif
@@ -317,11 +321,20 @@ static void encoder_handlers_slave_drain(uint8_t initiator2target_buffer_size, c
 #    if defined(RGB_MATRIX_ENABLE) && defined(RGB_MATRIX_SKIP_STATIC_FRAMES)
 bool rgb_matrix_notify_static(void);
 #    endif
-static uint16_t split_sync_interval(void) {
+static __attribute__((noinline)) bool split_sync_due(const uint32_t *last_update) {
+    // Synchronization may remain due across many 16-bit clock wraps.
+    const uint32_t elapsed = timer_elapsed32(*last_update);
 #    if defined(RGB_MATRIX_ENABLE) && defined(RGB_MATRIX_SKIP_STATIC_FRAMES)
-    if (rgb_matrix_notify_static()) return 1000;
+    if (rgb_matrix_notify_static()) return elapsed >= 1000;
 #    endif
-    return FORCED_SYNC_THROTTLE_MS;
+    return elapsed >= FORCED_SYNC_THROTTLE_MS;
+}
+
+static __attribute__((noinline)) bool split_sync_send(uint8_t id, uint8_t refresh, uint32_t *last_update) {
+    if (!soft_serial_transaction(id)) return false;
+    notify.refresh &= ~refresh;
+    *last_update = timer_read32();
+    return true;
 }
 #endif
 
@@ -330,22 +343,24 @@ static uint16_t split_sync_interval(void) {
 static bool sync_timer_handlers_master(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
     static uint32_t last_update = 0;
 
-    bool okay = true;
 #ifdef SPLIT_MATRIX_NOTIFY
-    if ((notify_refresh & NOTIFY_REFRESH_TIMER) || timer_elapsed32(last_update) >= split_sync_interval()) {
+    if ((notify.refresh & NOTIFY_REFRESH_TIMER) || split_sync_due(&last_update)) {
+        // Only the master sends this transaction; its sync clock is Timer0.
+        split_shmem->sync_timer = timer_read32() + SYNC_TIMER_OFFSET;
+        return split_sync_send(PUT_SYNC_TIMER, NOTIFY_REFRESH_TIMER, &last_update);
+    }
+    return true;
 #else
+    bool okay = true;
     if (timer_elapsed32(last_update) >= FORCED_SYNC_THROTTLE_MS) {
-#endif
         uint32_t sync_timer = sync_timer_read32() + SYNC_TIMER_OFFSET;
         okay &= transport_write(PUT_SYNC_TIMER, &sync_timer, sizeof(sync_timer));
         if (okay) {
-#ifdef SPLIT_MATRIX_NOTIFY
-            notify_refresh &= ~NOTIFY_REFRESH_TIMER;
-#endif
             last_update = timer_read32();
         }
     }
     return okay;
+#endif
 }
 
 static void sync_timer_handlers_slave(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
@@ -616,23 +631,26 @@ static bool rgb_matrix_handlers_master(matrix_row_t master_matrix[], matrix_row_
 #ifdef SPLIT_MATRIX_NOTIFY
     static bool retry;
     static uint16_t last_attempt;
-#endif
+    static uint32_t last_update;
+    STATIC_ASSERT(sizeof(rgb_matrix_sync_t) == sizeof(rgb_config_t) + sizeof(bool), "Split RGB fields must fill the payload");
+    rgb_matrix_sync_t *const sync = &split_shmem->rgb_matrix_sync;
+    const bool suspended = rgb_matrix_get_suspend_state();
+    if ((notify.refresh & NOTIFY_REFRESH_RGB) || retry || sync->rgb_suspend_state != suspended ||
+        memcmp(&rgb_matrix_config, &sync->rgb_matrix, sizeof(rgb_config_t)) || split_sync_due(&last_update)) {
+        const uint16_t now = timer_read();
+        if (retry && now == last_attempt) return false;
+        memcpy(&sync->rgb_matrix, &rgb_matrix_config, sizeof(rgb_config_t));
+        sync->rgb_suspend_state = suspended;
+        retry = !split_sync_send(PUT_RGB_MATRIX, NOTIFY_REFRESH_RGB, &last_update);
+        if (retry) last_attempt = now;
+        return !retry;
+    }
+    return true;
+#else
     static uint32_t   last_update = 0;
     rgb_matrix_sync_t rgb_matrix_sync;
     memcpy(&rgb_matrix_sync.rgb_matrix, &rgb_matrix_config, sizeof(rgb_config_t));
     rgb_matrix_sync.rgb_suspend_state = rgb_matrix_get_suspend_state();
-#ifdef SPLIT_MATRIX_NOTIFY
-    if ((notify_refresh & NOTIFY_REFRESH_RGB) || retry || memcmp(&rgb_matrix_sync, &split_shmem->rgb_matrix_sync, sizeof(rgb_matrix_sync)) || timer_elapsed32(last_update) >= split_sync_interval()) {
-        const uint16_t now = timer_read();
-        if (retry && now == last_attempt) return false;
-        last_attempt = now;
-        retry = !transport_write(PUT_RGB_MATRIX, &rgb_matrix_sync, sizeof(rgb_matrix_sync));
-        if (retry) return false;
-        notify_refresh &= ~NOTIFY_REFRESH_RGB;
-        last_update = timer_read32();
-    }
-    return true;
-#else
     return send_if_data_mismatch(PUT_RGB_MATRIX, &last_update, &rgb_matrix_sync, &split_shmem->rgb_matrix_sync, sizeof(rgb_matrix_sync));
 #endif
 }

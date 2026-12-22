@@ -796,8 +796,8 @@ void keyboard_task(void) {
     }
 
 #ifdef KEYBOARD_IDLE_SCHEDULER
-    const uint16_t now = timer_read();
 #    ifndef SPLIT_MATRIX_NOTIFY
+    const uint16_t now = timer_read();
     // The stock transport is polled by matrix_task above on every tick.
     if (!activity_has_occurred && keyboard_idle_ready(now)) {
 #        ifdef OS_DETECTION_ENABLE
@@ -811,7 +811,7 @@ void keyboard_task(void) {
 #    endif
     if (activity_has_occurred) {
 #    ifdef SPLIT_MATRIX_NOTIFY
-        idle_last_event = now;
+        idle_last_event = timer_read();
         idle_tapping = true;
 #    endif
         idle_all_released = true;

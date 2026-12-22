@@ -397,11 +397,13 @@ uint8_t matrix_scan(void) {
         idle_rows = false;
 #    endif
     }
+    matrix_row_t diff = 0;
     for (uint8_t row = 0; row < MATRIX_ROWS_PER_HAND; ++row) {
         const matrix_row_t previous = raw_matrix[row];
         matrix_read_cols_on_row(raw_matrix, row);
-        changed |= raw_matrix[row] != previous;
+        diff |= raw_matrix[row] ^ previous;
     }
+    changed = diff != 0;
 #else
     matrix_row_t curr_matrix[MATRIX_ROWS] = {0};
 

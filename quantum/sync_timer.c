@@ -44,8 +44,14 @@ uint16_t sync_timer_read(void) {
 }
 
 uint32_t sync_timer_read32(void) {
+#ifdef SPLIT_MATRIX_NOTIFY
+    // The role is fixed after boot. Only the target needs to apply an offset.
+    const uint32_t now = timer_read32();
+    return is_keyboard_master() ? now : now + sync_timer_ms;
+#else
     if (is_keyboard_master()) return timer_read32();
     return sync_timer_ms + timer_read32();
+#endif
 }
 
 uint16_t sync_timer_elapsed(uint16_t last) {
