@@ -73,10 +73,19 @@
 
 #define sizeof_member(type, member) sizeof(((type *)NULL)->member)
 
+#ifdef SPLIT_TRANSACTION_TABLE_PROGMEM
+STATIC_ASSERT(sizeof(split_shared_memory_t) <= UINT8_MAX + 1u, "Split offsets must fit in a byte");
+#    define trans_initiator2target_initializer_cb(member, cb) {sizeof_member(split_shared_memory_t, member), offsetof(split_shared_memory_t, member), 0, 0}
+#else
 #define trans_initiator2target_initializer_cb(member, cb) {sizeof_member(split_shared_memory_t, member), offsetof(split_shared_memory_t, member), 0, 0, cb}
+#endif
 #define trans_initiator2target_initializer(member) trans_initiator2target_initializer_cb(member, NULL)
 
+#ifdef SPLIT_TRANSACTION_TABLE_PROGMEM
+#    define trans_target2initiator_initializer_cb(member, cb) {0, 0, sizeof_member(split_shared_memory_t, member), offsetof(split_shared_memory_t, member)}
+#else
 #define trans_target2initiator_initializer_cb(member, cb) {0, 0, sizeof_member(split_shared_memory_t, member), offsetof(split_shared_memory_t, member), cb}
+#endif
 #define trans_target2initiator_initializer(member) trans_target2initiator_initializer_cb(member, NULL)
 
 #define trans_initiator2target_cb(cb) {0, 0, 0, 0, cb}
@@ -913,9 +922,11 @@ static void detected_os_handlers_slave(matrix_row_t master_matrix[], matrix_row_
 
 ////////////////////////////////////////////////////
 
-split_transaction_desc_t split_transaction_table[NUM_TOTAL_TRANSACTIONS] = {
+SPLIT_TABLE_STORAGE split_transaction_desc_t split_transaction_table[NUM_TOTAL_TRANSACTIONS] = {
+#ifndef SPLIT_TRANSACTION_TABLE_PROGMEM
     // Set defaults
     [0 ...(NUM_TOTAL_TRANSACTIONS - 1)] = {0, 0, 0, 0, 0},
+#endif
 
 #ifdef USE_I2C
     [I2C_EXECUTE_CALLBACK] = trans_initiator2target_initializer(transaction_id),

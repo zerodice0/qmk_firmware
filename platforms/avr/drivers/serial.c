@@ -402,7 +402,11 @@ ISR(SERIAL_PIN_INTERRUPT) {
     bits = serial_read_chunk(&pecount, 8);
     tid  = bits >> 3;
     bits = (bits & 7) != (nibble_bits_count(tid) & 7);
+#ifdef SPLIT_TRANSACTION_TABLE_PROGMEM
+    if (bits || pecount > 0 || tid >= NUM_TOTAL_TRANSACTIONS) {
+#else
     if (bits || pecount > 0 || tid > NUM_TOTAL_TRANSACTIONS) {
+#endif
         return;
     }
     serial_delay_half1();
@@ -410,13 +414,16 @@ ISR(SERIAL_PIN_INTERRUPT) {
     serial_high(); // response step1 low->high
     serial_output();
     _delay_sub_us(SLAVE_INT_ACK_WIDTH_UNIT * SLAVE_INT_ACK_WIDTH);
-    split_transaction_desc_t *trans = &split_transaction_table[tid];
+    SPLIT_TABLE_STORAGE split_transaction_desc_t *trans = &split_transaction_table[tid];
     serial_low(); // response step2 ack high->low
 
+#ifndef SPLIT_TRANSACTION_TABLE_PROGMEM
     // If the transaction has a callback, we can execute it now
     if (trans->slave_callback) {
         trans->slave_callback(trans->initiator2target_buffer_size, split_trans_initiator2target_buffer(trans), trans->target2initiator_buffer_size, split_trans_target2initiator_buffer(trans));
     }
+
+#endif
 
     // target send phase
     if (trans->target2initiator_buffer_size > 0) serial_send_packet((uint8_t *)split_trans_target2initiator_buffer(trans), trans->target2initiator_buffer_size);
@@ -438,8 +445,12 @@ ISR(SERIAL_PIN_INTERRUPT) {
 //
 // this code is very time dependent, so we need to disable interrupts
 bool soft_serial_transaction(int sstd_index) {
+#ifdef SPLIT_TRANSACTION_TABLE_PROGMEM
+    if ((unsigned)sstd_index >= NUM_TOTAL_TRANSACTIONS) return false;
+#else
     if (sstd_index > NUM_TOTAL_TRANSACTIONS) return false;
-    split_transaction_desc_t *trans = &split_transaction_table[sstd_index];
+#endif
+    SPLIT_TABLE_STORAGE split_transaction_desc_t *trans = &split_transaction_table[sstd_index];
 
     cli();
 

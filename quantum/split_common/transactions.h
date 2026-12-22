@@ -25,17 +25,33 @@
 
 typedef void (*slave_callback_t)(uint8_t initiator2target_buffer_size, const void *initiator2target_buffer, uint8_t target2initiator_buffer_size, void *target2initiator_buffer);
 
+#ifdef SPLIT_TRANSACTION_TABLE_PROGMEM
+#    if !defined(__AVR__) || defined(USE_I2C) || defined(SPLIT_TRANSACTION_RPC) || defined(ENCODER_ENABLE)
+#        error "Flash split descriptors require fixed AVR serial transactions without callbacks"
+#    endif
+#    define SPLIT_TABLE_STORAGE const __flash
+#else
+#    define SPLIT_TABLE_STORAGE
+#endif
+
 // Split transaction Descriptor
 typedef struct _split_transaction_desc_t {
+#ifdef SPLIT_TRANSACTION_TABLE_PROGMEM
+    uint8_t initiator2target_buffer_size;
+    uint8_t initiator2target_offset;
+    uint8_t target2initiator_buffer_size;
+    uint8_t target2initiator_offset;
+#else
     uint8_t          initiator2target_buffer_size;
     uint16_t         initiator2target_offset;
     uint8_t          target2initiator_buffer_size;
     uint16_t         target2initiator_offset;
     slave_callback_t slave_callback;
+#endif
 } split_transaction_desc_t;
 
 // Forward declaration for the split transactions
-extern split_transaction_desc_t split_transaction_table[NUM_TOTAL_TRANSACTIONS];
+extern SPLIT_TABLE_STORAGE split_transaction_desc_t split_transaction_table[NUM_TOTAL_TRANSACTIONS];
 
 #define split_shmem_offset_ptr(offset) (((uint8_t *)split_shmem) + (offset))
 #define split_trans_initiator2target_buffer(trans) (split_shmem_offset_ptr((trans)->initiator2target_offset))
