@@ -71,6 +71,44 @@ static host_driver_t *driver;
 static uint16_t       last_system_usage   = 0;
 static uint16_t       last_consumer_usage = 0;
 
+#ifdef CONSUMER_USAGE_PROGMEM
+#    include "progmem.h"
+uint16_t KEYCODE2CONSUMER(uint8_t key) {
+    // Keep this table in sync with the fallback switch in report.h.
+    static const uint16_t PROGMEM usages[KC_LAUNCHPAD - KC_AUDIO_MUTE + 1] = {
+        [KC_AUDIO_MUTE - KC_AUDIO_MUTE]         = AUDIO_MUTE,
+        [KC_AUDIO_VOL_UP - KC_AUDIO_MUTE]       = AUDIO_VOL_UP,
+        [KC_AUDIO_VOL_DOWN - KC_AUDIO_MUTE]     = AUDIO_VOL_DOWN,
+        [KC_MEDIA_NEXT_TRACK - KC_AUDIO_MUTE]   = TRANSPORT_NEXT_TRACK,
+        [KC_MEDIA_PREV_TRACK - KC_AUDIO_MUTE]   = TRANSPORT_PREV_TRACK,
+        [KC_MEDIA_FAST_FORWARD - KC_AUDIO_MUTE] = TRANSPORT_FAST_FORWARD,
+        [KC_MEDIA_REWIND - KC_AUDIO_MUTE]       = TRANSPORT_REWIND,
+        [KC_MEDIA_STOP - KC_AUDIO_MUTE]         = TRANSPORT_STOP,
+        [KC_MEDIA_EJECT - KC_AUDIO_MUTE]        = TRANSPORT_STOP_EJECT,
+        [KC_MEDIA_PLAY_PAUSE - KC_AUDIO_MUTE]   = TRANSPORT_PLAY_PAUSE,
+        [KC_MEDIA_SELECT - KC_AUDIO_MUTE]       = AL_CC_CONFIG,
+        [KC_MAIL - KC_AUDIO_MUTE]               = AL_EMAIL,
+        [KC_CALCULATOR - KC_AUDIO_MUTE]         = AL_CALCULATOR,
+        [KC_MY_COMPUTER - KC_AUDIO_MUTE]        = AL_LOCAL_BROWSER,
+        [KC_CONTROL_PANEL - KC_AUDIO_MUTE]      = AL_CONTROL_PANEL,
+        [KC_ASSISTANT - KC_AUDIO_MUTE]          = AL_ASSISTANT,
+        [KC_WWW_SEARCH - KC_AUDIO_MUTE]         = AC_SEARCH,
+        [KC_WWW_HOME - KC_AUDIO_MUTE]           = AC_HOME,
+        [KC_WWW_BACK - KC_AUDIO_MUTE]           = AC_BACK,
+        [KC_WWW_FORWARD - KC_AUDIO_MUTE]        = AC_FORWARD,
+        [KC_WWW_STOP - KC_AUDIO_MUTE]           = AC_STOP,
+        [KC_WWW_REFRESH - KC_AUDIO_MUTE]        = AC_REFRESH,
+        [KC_BRIGHTNESS_UP - KC_AUDIO_MUTE]      = BRIGHTNESS_UP,
+        [KC_BRIGHTNESS_DOWN - KC_AUDIO_MUTE]    = BRIGHTNESS_DOWN,
+        [KC_WWW_FAVORITES - KC_AUDIO_MUTE]      = AC_BOOKMARKS,
+        [KC_MISSION_CONTROL - KC_AUDIO_MUTE]    = AC_DESKTOP_SHOW_ALL_WINDOWS,
+        [KC_LAUNCHPAD - KC_AUDIO_MUTE]          = AC_SOFT_KEY_LEFT,
+    };
+    const uint8_t index = key - KC_AUDIO_MUTE;
+    return index < ARRAY_SIZE(usages) ? pgm_read_word(&usages[index]) : 0;
+}
+#endif
+
 void host_set_driver(host_driver_t *d) {
     driver = d;
 }

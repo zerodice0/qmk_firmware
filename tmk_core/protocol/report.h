@@ -289,6 +289,9 @@ static inline uint16_t KEYCODE2SYSTEM(uint8_t key) {
 }
 
 /* keycode to consumer usage */
+#ifdef CONSUMER_USAGE_PROGMEM
+uint16_t KEYCODE2CONSUMER(uint8_t key);
+#else
 static inline uint16_t KEYCODE2CONSUMER(uint8_t key) {
     switch (key) {
         case KC_AUDIO_MUTE:
@@ -349,6 +352,7 @@ static inline uint16_t KEYCODE2CONSUMER(uint8_t key) {
             return 0;
     }
 }
+#endif
 
 uint8_t has_anykey(void);
 uint8_t get_first_key(void);
