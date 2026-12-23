@@ -16,6 +16,9 @@ typedef struct qff_font_handle_t {
     painter_font_desc_t   base;
     bool                  validate_ok;
     bool                  has_ascii_table;
+#ifdef QUANTUM_PAINTER_UNICODE_BINARY_SEARCH
+    bool                  unicode_sorted;
+#endif
     uint16_t              num_unicode_glyphs;
     uint8_t               bpp;
     bool                  has_palette;
@@ -35,6 +38,25 @@ typedef struct qff_font_handle_t {
 } qff_font_handle_t;
 
 static qff_font_handle_t font_descriptors[QUANTUM_PAINTER_NUM_FONTS] = {0};
+
+#ifdef QUANTUM_PAINTER_UNICODE_BINARY_SEARCH
+static bool qp_unicode_glyphs_are_sorted(qff_font_handle_t *font) {
+    uint32_t table_offset = sizeof(qff_font_descriptor_v1_t) + (font->has_ascii_table ? sizeof(qff_ascii_glyph_table_v1_t) : 0) + sizeof(qff_unicode_glyph_table_v1_t);
+    if (font->num_unicode_glyphs == 0 || qp_stream_setpos(&font->stream, table_offset) < 0) {
+        return false;
+    }
+
+    uint32_t previous = 0;
+    for (uint16_t i = 0; i < font->num_unicode_glyphs; ++i) {
+        qff_unicode_glyph_v1_t glyph;
+        if (qp_stream_read(&glyph, sizeof(glyph), 1, &font->stream) != 1 || (i != 0 && glyph.code_point <= previous)) {
+            return false;
+        }
+        previous = glyph.code_point;
+    }
+    return true;
+}
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Helper: load font from stream
@@ -105,6 +127,10 @@ static painter_font_handle_t qp_load_font_internal(bool (*stream_factory)(qff_fo
         qp_close_font((painter_font_handle_t)font);
         return NULL;
     }
+
+#ifdef QUANTUM_PAINTER_UNICODE_BINARY_SEARCH
+    font->unicode_sorted = qp_unicode_glyphs_are_sorted(font);
+#endif
 
     // Validation success, we can return the handle
     font->validate_ok = true;
@@ -214,6 +240,38 @@ static inline bool qp_drawtext_prepare_font_for_render(painter_device_t device, 
     return true;
 }
 
+#ifdef QUANTUM_PAINTER_UNICODE_BINARY_SEARCH
+static inline bool qp_drawtext_prepare_sorted_unicode_glyph(qff_font_handle_t *font, uint32_t table_offset, uint32_t code_point, uint8_t *width) {
+    uint16_t low = 0, high = font->num_unicode_glyphs;
+    while (low < high) {
+        uint16_t               mid    = low + (high - low) / 2;
+        qff_unicode_glyph_v1_t glyph;
+        uint32_t               offset = table_offset + (uint32_t)mid * sizeof(glyph);
+        if (qp_stream_setpos(&font->stream, offset) < 0 || qp_stream_read(&glyph, sizeof(glyph), 1, &font->stream) != 1) {
+            return false;
+        }
+
+        uint32_t candidate = glyph.code_point;
+        if (candidate < code_point) {
+            low = mid + 1;
+        } else if (candidate > code_point) {
+            high = mid;
+        } else {
+            uint32_t data_offset = table_offset + (uint32_t)font->num_unicode_glyphs * sizeof(glyph) + sizeof(qgf_block_header_v1_t) + (glyph.value >> QFF_GLYPH_WIDTH_BITS);
+            if (font->has_palette) {
+                data_offset += sizeof(qgf_palette_v1_t) + ((1u << font->bpp) * sizeof(qgf_palette_entry_v1_t));
+            }
+            if (qp_stream_setpos(&font->stream, data_offset) < 0) {
+                return false;
+            }
+            *width = glyph.value & QFF_GLYPH_WIDTH_MASK;
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
 static inline bool qp_drawtext_prepare_glyph_for_render(qff_font_handle_t *qff_font, uint32_t code_point, uint8_t *width) {
     if (code_point >= 0x20 && code_point < 0x7F && qff_font->has_ascii_table) {
         // Do ascii table
@@ -252,6 +310,12 @@ static inline bool qp_drawtext_prepare_glyph_for_render(qff_font_handle_t *qff_f
         uint32_t glyph_info_offset = sizeof(qff_font_descriptor_v1_t)                                       // Skip the font descriptor
                                      + (qff_font->has_ascii_table ? sizeof(qff_ascii_glyph_table_v1_t) : 0) // Skip the ascii table
                                      + sizeof(qgf_block_header_v1_t);                                       // Skip the unicode block header
+
+#ifdef QUANTUM_PAINTER_UNICODE_BINARY_SEARCH
+        if (qff_font->unicode_sorted) {
+            return qp_drawtext_prepare_sorted_unicode_glyph(qff_font, glyph_info_offset, code_point, width);
+        }
+#endif
 
         if (qp_stream_setpos(&qff_font->stream, glyph_info_offset) < 0) {
             qp_dprintf("Failed to set stream position while preparing glyph data\n");

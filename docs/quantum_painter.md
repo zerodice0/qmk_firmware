@@ -58,6 +58,8 @@ Supported devices:
 
 Drivers have their own set of configurable options, and are described in their respective sections.
 
+To speed up glyph lookup in large Unicode fonts, set `QUANTUM_PAINTER_UNICODE_BINARY_SEARCH = yes` in `rules.mk`. It defaults to `no`. When enabled, Quantum Painter checks the Unicode table once per font load. It uses binary search only when the code points are in strictly increasing order; unsorted tables and tables with duplicates keep the original linear lookup. Keep the font data unchanged while the font is loaded.
+
 ## Quantum Painter CLI Commands {#quantum-painter-cli}
 
 :::::tabs
