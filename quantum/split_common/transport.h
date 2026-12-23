@@ -49,6 +49,7 @@ bool transport_execute_transaction(int8_t id, const void *initiator2target_buf, 
 #        define SPLIT_MAX_CONNECTION_ERRORS 24
 #    endif
 #    define NOTIFY_PENDING  0x80
+#    define NOTIFY_RESET    0x40 // Local reply flag, never an ACK
 #    define NOTIFY_SEQ_MASK 0x1f
 #    define NOTIFY_RESYNC   0xff
 uint8_t split_notify_idle_budget(uint16_t now);
@@ -58,13 +59,23 @@ void split_notify_copy_matrix(matrix_row_t *matrix);
 void split_notify_serial_pulse(void);
 bool split_notify_serial_pending(void);
 void split_notify_serial_clear(void);
-void split_notify_matrix_ack(uint8_t ack);
+bool split_notify_matrix_ack(uint8_t ack);
 void split_notify_matrix_probe(void);
 #endif
 
 #ifdef SPLIT_KEY_ORDER
 #    include <avr/io.h>
 #    define NOTIFY_ORDER_COMPACT 0x40 // Local ACK argument flag, distinct from the sequence
+#    if defined(RGB_MATRIX_ENABLE) && defined(RGB_MATRIX_SPLIT) && defined(RGB_MATRIX_SKIP_STATIC_FRAMES) && !defined(DISABLE_SYNC_TIMER)
+#        define SPLIT_NOTIFY_MAINTENANCE
+#        define NOTIFY_MAINTENANCE 0x20
+#        define NOTIFY_PROBE_SYNC 0x20 // Local transaction argument flag
+#        define NOTIFY_SYNC_OK 0x01
+#        define NOTIFY_SYNC_RETRY 0x02
+#        define NOTIFY_SYNC_LEASE_MS 1500
+bool split_notify_expand_clock(uint32_t local, uint8_t low, uint32_t *remote);
+void split_notify_sync_clock(uint32_t remote, uint32_t local, int16_t phase, bool moving);
+#    endif
 extern volatile uint16_t split_key_order_scan_at;
 extern uint16_t split_key_order_link_at;
 extern matrix_row_t order_cooked[MATRIX_ROWS / 2];
@@ -206,6 +217,9 @@ typedef struct _split_shared_memory_t {
 #ifdef SPLIT_MATRIX_NOTIFY
     uint8_t smatrix_ack;
     uint8_t smatrix_probe;
+#    ifdef SPLIT_KEY_ORDER
+    uint8_t smatrix_edge;
+#    endif
 #endif
 
 #ifdef SPLIT_TRANSPORT_MIRROR

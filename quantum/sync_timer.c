@@ -27,7 +27,42 @@ SOFTWARE.
 #include "keyboard.h"
 
 #if defined(SPLIT_KEYBOARD) && !defined(DISABLE_SYNC_TIMER)
+#    ifdef SPLIT_MATRIX_NOTIFY
+#        include "transport.h"
+#    endif
 volatile int32_t sync_timer_ms;
+
+#    ifdef SPLIT_NOTIFY_MAINTENANCE
+#        include "atomic_util.h"
+#        include "timer_avr.h"
+static uint32_t sync_timer_local_at;
+
+bool split_notify_expand_clock(uint32_t local, uint8_t low, uint32_t *remote) {
+    if (local - sync_timer_local_at > NOTIFY_SYNC_LEASE_MS) return false;
+    // A 1 s sync gap at 2% relative drift is comfortably inside this window.
+    const uint32_t predicted = local + sync_timer_ms;
+    const int8_t delta = low - (uint8_t)predicted;
+    if ((uint8_t)(delta + 48) > 96) return false;
+    *remote = predicted + delta;
+    return true;
+}
+
+void split_notify_sync_clock(uint32_t remote, uint32_t local, int16_t phase, bool moving) {
+    // The two stamps share the same wire edge; round the offset to Timer0 ticks.
+    const int16_t half = TIMER_RAW_TOP / 2;
+    uint32_t offset = remote - local + (phase > half) - (phase < -half);
+    if (moving) {
+        // Keep the animation clock one tick ahead, as for the full timer transfer.
+        offset++;
+    } else {
+        const int32_t drift = offset - (uint32_t)sync_timer_ms;
+        if (drift > 2) offset++;
+        if (drift < -2) offset--;
+    }
+    sync_timer_ms = offset;
+    sync_timer_local_at = local;
+}
+#    endif
 
 void sync_timer_init(void) {
     sync_timer_ms = 0;
@@ -35,7 +70,16 @@ void sync_timer_init(void) {
 
 void sync_timer_update(uint32_t time) {
     if (is_keyboard_master()) return;
-    sync_timer_ms = time - timer_read32();
+    const uint32_t local = timer_read32();
+#ifdef SPLIT_NOTIFY_MAINTENANCE
+    // The serial interrupt also updates this pair.
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        sync_timer_ms       = time - local;
+        sync_timer_local_at = local;
+    }
+#else
+    sync_timer_ms = time - local;
+#endif
 }
 
 uint16_t sync_timer_read(void) {
@@ -47,7 +91,17 @@ uint32_t sync_timer_read32(void) {
 #ifdef SPLIT_MATRIX_NOTIFY
     // The role is fixed after boot. Only the target needs to apply an offset.
     const uint32_t now = timer_read32();
+#    ifdef SPLIT_NOTIFY_MAINTENANCE
+    if (is_keyboard_master()) return now;
+    uint32_t offset;
+    // The serial interrupt can move the offset between byte loads.
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        offset = sync_timer_ms;
+    }
+    return now + offset;
+#    else
     return is_keyboard_master() ? now : now + sync_timer_ms;
+#    endif
 #else
     if (is_keyboard_master()) return timer_read32();
     return sync_timer_ms + timer_read32();

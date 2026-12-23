@@ -24,10 +24,20 @@ static struct {
     uint16_t last_pulse;
 
     uint16_t last_poll;
-    bool retry, held;
+    bool retry, held, defer;
     uint8_t refresh;
+#ifdef WS2812_FRAME_DELTA
+    bool refresh_frame;
+#endif
 } notify;
 static uint8_t notify_ack = NOTIFY_RESYNC;
+
+#ifdef SPLIT_NOTIFY_MAINTENANCE
+bool rgb_matrix_notify_static(void);
+static bool notify_rgb_sync_dirty(void);
+static uint32_t notify_clock_at;
+static uint16_t notify_rgb_full_at;
+#endif
 
 #ifdef SPLIT_KEY_ORDER
 #    define ORDER_MAX_WAIT 100 // 6.4 ms in Timer3 ticks
@@ -217,6 +227,13 @@ static void notify_refresh_peer(void) {
     notify.refresh = NOTIFY_REFRESH_TIMER | NOTIFY_REFRESH_RGB;
 }
 
+#ifdef SPLIT_NOTIFY_MAINTENANCE
+static void notify_audit(uint16_t now) {
+    // A full exchange bounds recovery even for a matching fingerprint.
+    if ((uint16_t)(now - notify_rgb_full_at) >= 8000) notify_refresh_peer();
+}
+#endif
+
 void split_notify_copy_matrix(matrix_row_t *matrix) {
     if (matrix != split_shmem->smatrix.matrix) {
         memcpy(matrix, split_shmem->smatrix.matrix, sizeof(split_shmem->smatrix.matrix));
@@ -272,17 +289,37 @@ static bool slave_matrix_handlers_master(matrix_row_t master_matrix[], matrix_ro
 #ifdef SPLIT_KEY_ORDER
         // Normal key traffic can use shorter replies. Periodically repair
         // even an unchanged sequence whose rows were corrupted in transit.
-        const bool refresh_rows = !order.master.ready || TIMER_DIFF_16(now, order.master.last_full) >= ORDER_REFRESH_MS;
+        uint16_t refresh_ms = ORDER_REFRESH_MS;
+#    ifdef SPLIT_NOTIFY_MAINTENANCE
+        const bool steady = rgb_matrix_notify_static();
+        const bool maintenance = order.master.ready && !state->refresh && steady;
+        if (maintenance) refresh_ms -= NOTIFY_HEARTBEAT_MS - 1;
+#    endif
+        const bool refresh_rows = !order.master.ready || TIMER_DIFF_16(now, order.master.last_full) >= refresh_ms;
+#    ifdef SPLIT_NOTIFY_MAINTENANCE
+        const bool upkeep = maintenance && refresh_rows;
+#    endif
         full |= refresh_rows || order_wants_poll();
         order.master.poll_now = false;
 #endif
         if (!full) {
-            if (!soft_serial_transaction(GET_SLAVE_MATRIX_CHECKSUM)) {
+            uint8_t id = GET_SLAVE_MATRIX_CHECKSUM;
+#ifdef SPLIT_NOTIFY_MAINTENANCE
+            if (!steady && !state->refresh && (SREG & _BV(SREG_I)) &&
+                TIMER_DIFF_16(now, (uint16_t)notify_clock_at) >= 60 &&
+                timer_elapsed32(notify_clock_at) <= NOTIFY_SYNC_LEASE_MS && !notify_rgb_sync_dirty()) id |= NOTIFY_PROBE_SYNC;
+#endif
+            if (!soft_serial_transaction(id)) {
                 state->retry = true;
                 goto done;
             }
             const uint8_t status = split_shmem->smatrix_probe;
             full = status & NOTIFY_PENDING;
+#ifdef SPLIT_NOTIFY_MAINTENANCE
+            if (status == NOTIFY_SYNC_OK) notify_clock_at = timer_read32();
+            if (status == NOTIFY_SYNC_RETRY) notify_refresh_peer();
+            notify_audit(now);
+#endif
             if (status == NOTIFY_RESYNC) {
                 notify_ack = NOTIFY_RESYNC;
 #ifdef SPLIT_KEY_ORDER
@@ -294,23 +331,59 @@ static bool slave_matrix_handlers_master(matrix_row_t master_matrix[], matrix_ro
         if (full) {
             uint8_t ack = connected ? notify_ack : NOTIFY_RESYNC;
 #ifdef SPLIT_KEY_ORDER
-            const bool compact = !refresh_rows && ack != NOTIFY_RESYNC;
-            if (compact) ack |= NOTIFY_ORDER_COMPACT;
+            if (ack != NOTIFY_RESYNC) {
+                if (!refresh_rows && !state->retry) ack |= NOTIFY_ORDER_COMPACT;
+#    ifdef SPLIT_NOTIFY_MAINTENANCE
+                if (upkeep && !state->retry && !order.master.local_pending && !state->held &&
+                    (SREG & _BV(SREG_I)) && timer_elapsed32(notify_clock_at) <= NOTIFY_SYNC_LEASE_MS &&
+                    !notify_rgb_sync_dirty()) ack |= NOTIFY_MAINTENANCE;
+#    endif
+            }
 #endif
             split_shmem->smatrix_ack = ack;
             bool okay = soft_serial_transaction(GET_SLAVE_MATRIX_DATA);
-            // Give a 34-LED WS2812 flush (about 1 ms) time to finish before
-            // the first retry. Interrupts remain enabled during this wait.
+            // A 34-LED WS2812 flush hides the peer for about 1 ms. Ask again
+            // as soon as it can answer; interrupts stay enabled between tries.
             // Subsequent failures return to the normal retry cadence.
             if (!okay && connected && !state->retry) {
-                wait_us(1000);
-                okay = soft_serial_transaction(GET_SLAVE_MATRIX_DATA);
+#ifdef SPLIT_KEY_ORDER
+                if (ack != NOTIFY_RESYNC) split_shmem->smatrix_ack = ack &= NOTIFY_SEQ_MASK;
+#endif
+                for (uint8_t tries = 5; tries && !okay; --tries) {
+                    wait_us(200);
+                    okay = soft_serial_transaction(GET_SLAVE_MATRIX_DATA);
+                }
             }
             state->retry = !okay;
             if (okay) {
-                if (!connected) notify_refresh_peer();
+                const bool reset = split_shmem->smatrix.sequence & NOTIFY_RESET;
+                if (reset) {
+                    notify_ack = NOTIFY_RESYNC;
+                    notify_refresh_peer();
+#ifdef WS2812_FRAME_DELTA
+                    rgb_matrix_request_full_flush();
+#endif
+                    state->defer = true;
+#ifdef SPLIT_WATCHDOG_ENABLE
+                    split_watchdog_update(false);
+#endif
 #ifdef SPLIT_KEY_ORDER
-                order_receive(!compact || (split_shmem->smatrix.sequence & NOTIFY_PENDING), now);
+                    order.master.ready = false;
+#endif
+                }
+#ifdef SPLIT_KEY_ORDER
+                order_receive(reset || !(ack & NOTIFY_ORDER_COMPACT), now);
+#    ifdef SPLIT_NOTIFY_MAINTENANCE
+                if (upkeep && !reset) {
+                    if (ack & split_shmem->smatrix_ack & NOTIFY_MAINTENANCE) {
+                        notify_clock_at = timer_read32();
+                    } else {
+                        notify_refresh_peer();
+                        if (split_key_order_pending() && !notify_rgb_sync_dirty()) state->defer = true;
+                    }
+                }
+                notify_audit(now);
+#    endif
 #else
                 notify_ack = split_shmem->smatrix.sequence & NOTIFY_SEQ_MASK;
 #endif
@@ -338,6 +411,7 @@ static uint8_t notify_advance(uint8_t seq) {
 #ifdef SPLIT_KEY_ORDER
     order.target.edge = order.target.stamp[notify.head];
     order.target.timed = true;
+    split_shmem->smatrix_edge = edge;
 #endif
     notify.head = (notify.head + 1) & (NOTIFY_RING_SIZE - 1);
     --notify.size;
@@ -357,18 +431,22 @@ void split_notify_matrix_probe(void) {
 }
 
 // Called only from the target ISR after validating the complete request.
-void split_notify_matrix_ack(uint8_t ack) {
+bool split_notify_matrix_ack(uint8_t ack) {
     const uint16_t now = timer_read();
     uint8_t seq = split_shmem->smatrix.sequence;
-    if (!notify.synced || ack == NOTIFY_RESYNC || (uint16_t)(now - notify.last_contact) >= NOTIFY_MAX_AGE_MS) {
+    const bool reset = !notify.synced || ack == NOTIFY_RESYNC || (uint16_t)(now - notify.last_contact) >= NOTIFY_MAX_AGE_MS;
+    if (reset) {
         notify.synced = true;
         notify.size = 0;
+#ifdef WS2812_FRAME_DELTA
+        notify.refresh_frame = true;
+#endif
 #ifdef SPLIT_KEY_ORDER
         order.target.timed = false;
         order.target.stale = false;
 #endif
         memcpy(split_shmem->smatrix.matrix, notify.live, sizeof(notify.live));
-        seq = ((ack + 1) & NOTIFY_SEQ_MASK) | NOTIFY_PENDING;
+        seq = ((ack + 1) & NOTIFY_SEQ_MASK) | NOTIFY_PENDING | NOTIFY_RESET;
 #ifdef SPLIT_WATCHDOG_ENABLE
         split_shmem->watchdog_pinged = true;
 #endif
@@ -391,11 +469,13 @@ void split_notify_matrix_ack(uint8_t ack) {
     if (order.target.timed && edge_age == ORDER_UNKNOWN) order.target.stale = true;
     split_shmem->smatrix.edge_age = order.target.stale ? ORDER_UNKNOWN : edge_age;
 #endif
+    return seq & NOTIFY_RESET;
 }
 
 #ifdef KEYBOARD_IDLE_SCHEDULER
 uint8_t split_notify_idle_budget(uint16_t now) {
     if (is_keyboard_master()) {
+        if (notify.defer) return 0;
 #ifdef SPLIT_KEY_ORDER
         if (split_key_order_pending()) return 0;
 #endif
@@ -414,8 +494,15 @@ uint8_t split_notify_idle_budget(uint16_t now) {
 #endif
 
 static void slave_matrix_handlers_slave(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
+#ifdef WS2812_FRAME_DELTA
+    bool refresh_frame;
+#endif
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
         split_notify_serial_clear();
+#ifdef WS2812_FRAME_DELTA
+        refresh_frame = notify.refresh_frame;
+        notify.refresh_frame = false;
+#endif
         if (memcmp(notify.live, slave_matrix, sizeof(notify.live))) {
 #ifdef SPLIT_KEY_ORDER
             const uint16_t stamp = split_key_order_clock();
@@ -459,6 +546,9 @@ static void slave_matrix_handlers_slave(matrix_row_t master_matrix[], matrix_row
             split_shmem->smatrix.sequence &= NOTIFY_SEQ_MASK;
         }
     }
+#ifdef WS2812_FRAME_DELTA
+    if (refresh_frame) rgb_matrix_request_full_flush();
+#endif
     if ((split_shmem->smatrix.sequence & NOTIFY_PENDING) && timer_elapsed(notify.last_pulse) >= NOTIFY_RETRY_MS) {
         notify.last_pulse = timer_read();
         split_notify_serial_pulse();

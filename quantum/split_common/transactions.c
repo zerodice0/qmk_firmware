@@ -322,9 +322,12 @@ static void encoder_handlers_slave_drain(uint8_t initiator2target_buffer_size, c
 bool rgb_matrix_notify_static(void);
 #    endif
 static __attribute__((noinline)) bool split_sync_due(const uint32_t *last_update) {
+#    ifdef SPLIT_NOTIFY_MAINTENANCE
+    if (rgb_matrix_notify_static()) return false;
+#    endif
     // Synchronization may remain due across many 16-bit clock wraps.
     const uint32_t elapsed = timer_elapsed32(*last_update);
-#    if defined(RGB_MATRIX_ENABLE) && defined(RGB_MATRIX_SKIP_STATIC_FRAMES)
+#    if !defined(SPLIT_NOTIFY_MAINTENANCE) && defined(RGB_MATRIX_ENABLE) && defined(RGB_MATRIX_SKIP_STATIC_FRAMES)
     if (rgb_matrix_notify_static()) return elapsed >= 1000;
 #    endif
     return elapsed >= FORCED_SYNC_THROTTLE_MS;
@@ -341,13 +344,24 @@ static __attribute__((noinline)) bool split_sync_send(uint8_t id, uint8_t refres
 #ifndef DISABLE_SYNC_TIMER
 
 static bool sync_timer_handlers_master(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
+#ifndef SPLIT_NOTIFY_MAINTENANCE
     static uint32_t last_update = 0;
+#endif
 
 #ifdef SPLIT_MATRIX_NOTIFY
-    if ((notify.refresh & NOTIFY_REFRESH_TIMER) || split_sync_due(&last_update)) {
+#    ifdef SPLIT_NOTIFY_MAINTENANCE
+    uint32_t *last = &notify_clock_at;
+#    else
+    uint32_t *last = &last_update;
+#    endif
+    if ((notify.refresh & NOTIFY_REFRESH_TIMER) || split_sync_due(last)) {
         // Only the master sends this transaction; its sync clock is Timer0.
+#    ifdef SPLIT_NOTIFY_MAINTENANCE
+        split_shmem->sync_timer = timer_read32() + 1;
+#    else
         split_shmem->sync_timer = timer_read32() + SYNC_TIMER_OFFSET;
-        return split_sync_send(PUT_SYNC_TIMER, NOTIFY_REFRESH_TIMER, &last_update);
+#    endif
+        return split_sync_send(PUT_SYNC_TIMER, NOTIFY_REFRESH_TIMER, last);
     }
     return true;
 #else
@@ -627,21 +641,41 @@ static void led_matrix_handlers_slave(matrix_row_t master_matrix[], matrix_row_t
 
 #if defined(RGB_MATRIX_ENABLE) && defined(RGB_MATRIX_SPLIT)
 
+#    ifdef SPLIT_MATRIX_NOTIFY
+static bool notify_rgb_sync_dirty(void) {
+    const rgb_matrix_sync_t *sync = &split_shmem->rgb_matrix_sync;
+    return sync->rgb_suspend_state != rgb_matrix_get_suspend_state() ||
+           memcmp(&rgb_matrix_config, &sync->rgb_matrix, sizeof(rgb_config_t));
+}
+#    endif
+
 static bool rgb_matrix_handlers_master(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
 #ifdef SPLIT_MATRIX_NOTIFY
     static bool retry;
     static uint16_t last_attempt;
+#    ifndef SPLIT_NOTIFY_MAINTENANCE
     static uint32_t last_update;
+#    endif
     STATIC_ASSERT(sizeof(rgb_matrix_sync_t) == sizeof(rgb_config_t) + sizeof(bool), "Split RGB fields must fill the payload");
     rgb_matrix_sync_t *const sync = &split_shmem->rgb_matrix_sync;
-    const bool suspended = rgb_matrix_get_suspend_state();
-    if ((notify.refresh & NOTIFY_REFRESH_RGB) || retry || sync->rgb_suspend_state != suspended ||
-        memcmp(&rgb_matrix_config, &sync->rgb_matrix, sizeof(rgb_config_t)) || split_sync_due(&last_update)) {
+    if ((notify.refresh & NOTIFY_REFRESH_RGB) || retry || notify_rgb_sync_dirty()
+#ifndef SPLIT_NOTIFY_MAINTENANCE
+        || split_sync_due(&last_update)
+#endif
+    ) {
         const uint16_t now = timer_read();
         if (retry && now == last_attempt) return false;
         memcpy(&sync->rgb_matrix, &rgb_matrix_config, sizeof(rgb_config_t));
-        sync->rgb_suspend_state = suspended;
+        sync->rgb_suspend_state = rgb_matrix_get_suspend_state();
+#    ifdef SPLIT_NOTIFY_MAINTENANCE
+        retry = !soft_serial_transaction(PUT_RGB_MATRIX);
+        if (!retry) {
+            notify.refresh &= ~NOTIFY_REFRESH_RGB;
+            notify_rgb_full_at = now;
+        }
+#    else
         retry = !split_sync_send(PUT_RGB_MATRIX, NOTIFY_REFRESH_RGB, &last_update);
+#    endif
         if (retry) last_attempt = now;
         return !retry;
     }
@@ -1030,7 +1064,18 @@ SPLIT_TABLE_STORAGE split_transaction_desc_t split_transaction_table[NUM_TOTAL_T
 };
 
 bool transactions_master(matrix_row_t master_matrix[], matrix_row_t slave_matrix[]) {
+#ifdef SPLIT_MATRIX_NOTIFY
+    const bool was_deferred = notify.defer;
+#endif
     TRANSACTIONS_SLAVE_MATRIX_MASTER();
+#ifdef SPLIT_MATRIX_NOTIFY
+    if (notify.defer && (!was_deferred
+#    ifdef SPLIT_KEY_ORDER
+                         || order.master.remote_pending
+#    endif
+                         )) return true;
+    notify.defer = false;
+#endif
     TRANSACTIONS_MASTER_MATRIX_MASTER();
     TRANSACTIONS_ENCODERS_MASTER();
     TRANSACTIONS_SYNC_TIMER_MASTER();
