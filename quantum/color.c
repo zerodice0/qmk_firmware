@@ -29,10 +29,10 @@ rgb_t hsv_to_rgb_impl(hsv_t hsv, bool use_cie) {
 #    endif
     if (!hsv.s) return (rgb_t){v, v, v};
 
-    const uint16_t n      = (uint16_t)hsv.h * 6;
-    const uint8_t  region = (n + 1 + (n >> 8)) >> 8;
-    // The remainder is n - region*255; only its low byte is needed.
-    const uint8_t remainder = (uint8_t)n + region;
+    // For byte hues, both floor(6*h/255) and floor(193*h/8192) step at 43, 85, 128, 170, 213 and 255.
+    const uint8_t region = ((uint16_t)hsv.h * 193) >> 13;
+    // The remainder is 6*h - region*255; only its low byte is needed.
+    const uint8_t remainder = 6 * hsv.h + region;
     const uint8_t fade      = (region & 1) ? remainder : (uint8_t)~remainder;
     const uint8_t p         = ((uint16_t)v * (uint8_t)~hsv.s) >> 8;
     const uint8_t loss      = ((uint16_t)hsv.s * fade) >> 8;

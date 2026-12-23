@@ -83,18 +83,56 @@
 #define w_nop8 w_nop4 w_nop4
 #define w_nop16 w_nop8 w_nop8
 
+#ifdef WS2812_FRAME_DELTA
+#    if !defined(WS2812_DEFER_LATCH_WAIT) || defined(WS2812_RGBW)
+#        error "WS2812_FRAME_DELTA requires deferred latch wait and RGB LEDs"
+#    endif
+_Static_assert(WS2812_LED_COUNT * sizeof(ws2812_led_t) <= UINT8_MAX, "WS2812_FRAME_DELTA requires an 8-bit byte count");
+
+static ws2812_led_t ws2812_sent[WS2812_LED_COUNT];
+// -1 is clean; INT8_MAX invalidates the entire strip.
+static int8_t   dirty_index = INT8_MAX;
+static uint16_t last_full;
+
+// Leave room for the next frame and any scheduling jitter.
+#define WS2812_FULL_REFRESH_MS 950
+
+void ws2812_force_full(void) {
+    dirty_index = INT8_MAX;
+}
+
+static inline uint16_t ws2812_full_refresh_remaining_at(uint16_t now) {
+    uint16_t elapsed = now - last_full;
+    return dirty_index != INT8_MAX && elapsed < WS2812_FULL_REFRESH_MS ? WS2812_FULL_REFRESH_MS - elapsed : 0;
+}
+
+uint16_t ws2812_full_refresh_remaining(void) {
+    return ws2812_full_refresh_remaining_at(timer_read());
+}
+#endif
+
 static inline void ws2812_sendarray_mask(uint8_t *data, uint16_t datlen, uint8_t masklo, uint8_t maskhi) {
     uint8_t curbyte, ctr, sreg_prev;
 
     sreg_prev = SREG;
     cli();
 
+#ifdef WS2812_FRAME_DELTA
+    uint8_t  len  = datlen;
+    uint8_t *sent = (uint8_t *)ws2812_sent;
+    // Snapshot each wire byte in the inter-byte gap.
+    asm volatile("byte%=:             \n\t"
+                 "       ld    %1,Z+ \n\t"
+                 "       st    X+,%1 \n\t"
+                 "       ldi   %0,8  \n\t"
+#else
     while (datlen--) {
         curbyte = (*data++);
 
         asm volatile("       ldi   %0,8  \n\t"
+#endif
                      "loop%=:            \n\t"
-                     "       out   %2,%3 \n\t" //  '1' [01] '0' [01] - re
+                     "       out   %[port],%[hi] \n\t" //  '1' [01] '0' [01] - re
 #if (w1_nops & 1)
                      w_nop1
 #endif
@@ -111,7 +149,7 @@ static inline void ws2812_sendarray_mask(uint8_t *data, uint16_t datlen, uint8_t
                      w_nop16
 #endif
                      "       sbrs  %1,7  \n\t" //  '1' [03] '0' [02]
-                     "       out   %2,%4 \n\t" //  '1' [--] '0' [03] - fe-low
+                     "       out   %[port],%[lo] \n\t" //  '1' [--] '0' [03] - fe-low
                      "       lsl   %1    \n\t" //  '1' [04] '0' [04]
 #if (w2_nops & 1)
                      w_nop1
@@ -128,7 +166,7 @@ static inline void ws2812_sendarray_mask(uint8_t *data, uint16_t datlen, uint8_t
 #if (w2_nops & 16)
                      w_nop16
 #endif
-                     "       out   %2,%4 \n\t" //  '1' [+1] '0' [+1] - fe-high
+                     "       out   %[port],%[lo] \n\t" //  '1' [+1] '0' [+1] - fe-high
 #if (w3_nops & 1)
                      w_nop1
 #endif
@@ -147,9 +185,17 @@ static inline void ws2812_sendarray_mask(uint8_t *data, uint16_t datlen, uint8_t
 
                      "       dec   %0    \n\t" //  '1' [+2] '0' [+2]
                      "       brne  loop%=\n\t" //  '1' [+3] '0' [+4]
+#ifdef WS2812_FRAME_DELTA
+                     "       dec   %2    \n\t"
+                     "       brne  byte%=\n\t"
+                     : "=&d"(ctr), "=&r"(curbyte), "+&r"(len), "+&z"(data), "+&x"(sent)
+                     : [port] "I"(_SFR_IO_ADDR(PORTx_ADDRESS(WS2812_DI_PIN))), [hi] "r"(maskhi), [lo] "r"(masklo)
+                     : "memory");
+#else
                      : "=&d"(ctr)
-                     : "r"(curbyte), "I"(_SFR_IO_ADDR(PORTx_ADDRESS(WS2812_DI_PIN))), "r"(maskhi), "r"(masklo));
+                     : "r"(curbyte), [port] "I"(_SFR_IO_ADDR(PORTx_ADDRESS(WS2812_DI_PIN))), [hi] "r"(maskhi), [lo] "r"(masklo));
     }
+#endif
 
     SREG = sreg_prev;
 }
@@ -161,11 +207,21 @@ void ws2812_init(void) {
 }
 
 void ws2812_set_color(int index, uint8_t red, uint8_t green, uint8_t blue) {
-    ws2812_leds[index].r = red;
-    ws2812_leds[index].g = green;
-    ws2812_leds[index].b = blue;
+#ifdef WS2812_FRAME_DELTA
+    if ((unsigned int)index >= WS2812_LED_COUNT) return;
+    uint8_t       offset = (uint8_t)index * sizeof(ws2812_led_t);
+    ws2812_led_t *led    = (ws2812_led_t *)((uint8_t *)ws2812_leds + offset);
+    if ((int8_t)index > dirty_index && (led->r != red || led->g != green || led->b != blue)) {
+        dirty_index = index;
+    }
+#else
+    ws2812_led_t *led = &ws2812_leds[index];
+#endif
+    led->r = red;
+    led->g = green;
+    led->b = blue;
 #if defined(WS2812_RGBW)
-    ws2812_rgb_to_rgbw(&ws2812_leds[index]);
+    ws2812_rgb_to_rgbw(led);
 #endif
 }
 
@@ -176,21 +232,44 @@ void ws2812_set_color_all(uint8_t red, uint8_t green, uint8_t blue) {
 }
 
 void ws2812_flush(void) {
+    const uint16_t full_length = WS2812_LED_COUNT * sizeof(ws2812_led_t);
+    uint16_t       length      = full_length;
 #ifdef WS2812_DEFER_LATCH_WAIT
     static uint16_t last_end;
-    // Unsigned elapsed time handles timer wrap. Allow for both partial
-    // milliseconds and one pending timer interrupt from the previous send.
-    if (timer_elapsed(last_end) < (WS2812_TRST_US + 999UL) / 1000UL + 2) {
+    const uint16_t now = timer_read();
+#    ifdef WS2812_FRAME_DELTA
+    if (ws2812_full_refresh_remaining_at(now)) {
+        uint8_t count = dirty_index + 1;
+        // Rendering may have overwritten a temporary change.
+        while (count) {
+            const ws2812_led_t *current = &ws2812_leds[count - 1];
+            const ws2812_led_t *sent    = &ws2812_sent[count - 1];
+            if (current->r != sent->r || current->g != sent->g || current->b != sent->b) break;
+            --count;
+        }
+        if (!count) {
+            dirty_index = -1;
+            return;
+        }
+        length = count * sizeof(ws2812_led_t);
+    }
+    dirty_index = -1;
+#    endif
+    // Allow for both partial milliseconds and one pending timer interrupt.
+    if ((uint16_t)(now - last_end) < (WS2812_TRST_US + 999UL) / 1000UL + 2) {
         _delay_us(WS2812_TRST_US);
     }
 #endif
     uint8_t masklo = ~(pinmask(WS2812_DI_PIN))&PORTx_ADDRESS(WS2812_DI_PIN);
     uint8_t maskhi = pinmask(WS2812_DI_PIN) | PORTx_ADDRESS(WS2812_DI_PIN);
 
-    ws2812_sendarray_mask((uint8_t *)ws2812_leds, WS2812_LED_COUNT * sizeof(ws2812_led_t), masklo, maskhi);
+    ws2812_sendarray_mask((uint8_t *)ws2812_leds, length, masklo, maskhi);
 
 #ifdef WS2812_DEFER_LATCH_WAIT
     last_end = timer_read();
+#    ifdef WS2812_FRAME_DELTA
+    if (length == full_length) last_full = last_end;
+#    endif
 #else
     _delay_us(WS2812_TRST_US);
 #endif

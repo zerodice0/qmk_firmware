@@ -8,11 +8,12 @@ static uint8_t effect_runner_i_time(void) {
 }
 
 static __attribute__((noinline)) bool effect_runner_uniform(effect_params_t *params, hsv_t hsv) {
-    RGB_MATRIX_USE_LIMITS(led_min, led_max);
+    RGB_MATRIX_EFFECT_LIMITS();
+    if (led_min >= led_max) return rgb_matrix_check_finished_leds(led_max);
     const rgb_t rgb = rgb_matrix_hsv_to_rgb(hsv);
     for (uint8_t i = led_min; i < led_max; i++) {
         RGB_MATRIX_TEST_LED_FLAGS();
-        rgb_matrix_set_color(i, rgb.r, rgb.g, rgb.b);
+        RGB_MATRIX_EFFECT_SET_COLOR(i, rgb);
     }
     return rgb_matrix_check_finished_leds(led_max);
 }
@@ -41,18 +42,25 @@ static __attribute__((noinline)) bool effect_runner_gradient(effect_params_t *pa
 #    endif
 #endif
 
-bool effect_runner_i(effect_params_t* params, i_f effect_func) {
-    RGB_MATRIX_USE_LIMITS(led_min, led_max);
-
 #ifdef RGB_MATRIX_COMPACT_EFFECTS
-    uint8_t time = effect_runner_i_time();
+static bool effect_runner_i_with_time(effect_params_t* params, i_f effect_func, uint8_t time) {
 #else
+bool effect_runner_i(effect_params_t* params, i_f effect_func) {
+#endif
+    RGB_MATRIX_EFFECT_LIMITS();
+#ifndef RGB_MATRIX_COMPACT_EFFECTS
     uint8_t time = scale16by8(g_rgb_timer, qadd8(rgb_matrix_config.speed / 4, 1));
 #endif
     for (uint8_t i = led_min; i < led_max; i++) {
         RGB_MATRIX_TEST_LED_FLAGS();
         rgb_t rgb = rgb_matrix_hsv_to_rgb(effect_func(rgb_matrix_config.hsv, i, time));
-        rgb_matrix_set_color(i, rgb.r, rgb.g, rgb.b);
+        RGB_MATRIX_EFFECT_SET_COLOR(i, rgb);
     }
     return rgb_matrix_check_finished_leds(led_max);
 }
+
+#ifdef RGB_MATRIX_COMPACT_EFFECTS
+bool effect_runner_i(effect_params_t* params, i_f effect_func) {
+    return effect_runner_i_with_time(params, effect_func, effect_runner_i_time());
+}
+#endif

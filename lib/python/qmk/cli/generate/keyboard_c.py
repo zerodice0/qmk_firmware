@@ -2,6 +2,7 @@
 """
 import bisect
 import dataclasses
+from math import isqrt
 from typing import Optional
 
 from milc import cli
@@ -13,14 +14,16 @@ from qmk.path import normpath
 from qmk.constants import GPL2_HEADER_C_LIKE, GENERATED_HEADER_C_LIKE, JOYSTICK_AXES
 
 
-def _gen_led_configs(info_data, rgb_matrix_progmem=False):
+def _gen_led_configs(info_data, rgb_matrix_progmem=False, rgb_matrix_phases=False):
     lines = []
 
     if 'layout' in info_data.get('rgb_matrix', {}):
         lines.append('#ifdef RGB_MATRIX_ENABLE')
         lines.append('#include "rgb_matrix.h"')
         lines.append('')
-        lines.extend(_gen_led_config(info_data, 'rgb_matrix', rgb_matrix_progmem))
+        lines.extend(_gen_led_config(info_data, 'rgb_matrix', rgb_matrix_progmem, rgb_matrix_phases))
+        if rgb_matrix_phases:
+            lines.extend(_gen_rgb_matrix_phases(info_data['rgb_matrix']['layout']))
         lines.extend(_gen_led_duplicate_config(info_data, 'rgb_matrix'))
         lines.append('#endif')
         lines.append('')
@@ -37,7 +40,7 @@ def _gen_led_configs(info_data, rgb_matrix_progmem=False):
     return lines
 
 
-def _gen_led_config(info_data, config_type, progmem=False):
+def _gen_led_config(info_data, config_type, progmem=False, phases=False):
     """Convert info.json content to g_led_config
     """
     cols = info_data['matrix_size']['cols']
@@ -58,7 +61,9 @@ def _gen_led_config(info_data, config_type, progmem=False):
         flags.append(str(led_data.get('flags', 0)))
 
     storage = 'RGB_MATRIX_LED_CONFIG_STORAGE ' if progmem else ''
-    lines.append(f'__attribute__ ((weak)) {storage}led_config_t g_led_config = {{')
+    # Preserve the binding to the generated coordinates when phases are generated.
+    weak = '' if phases else '__attribute__ ((weak)) '
+    lines.append(f'{weak}{storage}led_config_t g_led_config = {{')
     lines.append('  {')
     for line in matrix:
         lines.append(f'    {{ {", ".join(line)} }},')
@@ -69,6 +74,52 @@ def _gen_led_config(info_data, config_type, progmem=False):
     lines.append('')
 
     return lines
+
+
+def _rgb_matrix_atan2_8(dy, dx):
+    # Match lib8tion's signed division (truncation toward zero, not Python's floor).
+    if not dy:
+        return 0 if dx >= 0 else 128
+    ay = abs(dy)
+    if dx >= 0:
+        numerator, denominator, base = 32 * (dx - ay), dx + ay, 32
+    else:
+        numerator, denominator, base = 32 * (dx + ay), ay - dx, 96
+    quotient = abs(numerator) // denominator
+    angle = base - (quotient if numerator >= 0 else -quotient)
+    return (angle if dy > 0 else -angle) & 255
+
+
+def _gen_rgb_matrix_phases(layout):
+    lines = [
+        '#ifdef RGB_MATRIX_PRECOMPUTED_PHASES',
+        '#    if !defined(__AVR__) || defined(RGB_MATRIX_CENTER)',
+        '#        error "RGB_MATRIX_PRECOMPUTED_PHASES requires AVR and the default RGB matrix center"',
+        '#    endif',
+    ]
+    points = [(led.get('x', 0), led.get('y', 0)) for led in layout]
+    if any(not (0 <= x <= 224 and 0 <= y <= 64) for x, y in points):
+        return lines + ['#    error "RGB_MATRIX_PRECOMPUTED_PHASES requires points within 224x64"', '#endif', '']
+
+    phases = {name: [] for name in ('cycle_out_in', 'cycle_out_in_dual', 'cycle_pinwheel', 'cycle_spiral')}
+    for x, y in points:
+        dx, dy = x - 112, y - 32  # Default k_rgb_matrix_center.
+        dual_x = 56 - abs(dx)
+        dist = isqrt(dx * dx + dy * dy)
+        angle = _rgb_matrix_atan2_8(dy, dx)
+        phases['cycle_out_in'].append(3 * dist // 2)
+        phases['cycle_out_in_dual'].append(3 * isqrt(dual_x * dual_x + dy * dy))
+        phases['cycle_pinwheel'].append(angle)
+        phases['cycle_spiral'].append(dist - angle)
+
+    lines.append(f'_Static_assert(RGB_MATRIX_LED_COUNT == {len(points)}, "RGB matrix phase count must match the layout");')
+    for name, values in phases.items():
+        lines.append(f'#    ifdef ENABLE_RGB_MATRIX_{name.upper()}')
+        lines.append(f'const uint8_t rgb_matrix_phase_{name}[] PROGMEM = {{')
+        for i in range(0, len(values), 16):
+            lines.append('    ' + ', '.join(str(value & 255) for value in values[i:i + 16]) + ',')
+        lines.extend(['};', '#    endif'])
+    return lines + ['#endif', '']
 
 
 def _gen_led_duplicate_config(info_data, config_type):
@@ -310,16 +361,20 @@ def _gen_chordal_hold_layout(info_data):
 @cli.argument('-q', '--quiet', arg_only=True, action='store_true', help="Quiet mode, only output error messages")
 @cli.argument('-kb', '--keyboard', arg_only=True, type=keyboard_folder, completer=keyboard_completer, required=True, help='Keyboard to generate keyboard.c for.')
 @cli.argument('--rgb-matrix-progmem', arg_only=True, action='store_true', help='Generate the RGB Matrix LED layout with its flash storage qualifier.')
+@cli.argument('--rgb-matrix-phases', arg_only=True, action='store_true', help='Generate flash phase tables for RGB Matrix cycle effects.')
 @cli.subcommand('Used by the make system to generate keyboard.c from info.json', hidden=True)
 def generate_keyboard_c(cli):
     """Generates the keyboard.h file.
     """
     kb_info_json = info_json(cli.args.keyboard)
+    if cli.args.rgb_matrix_phases and 'layout' not in kb_info_json.get('rgb_matrix', {}):
+        cli.log.error('RGB_MATRIX_PRECOMPUTED_PHASES requires a data-driven RGB Matrix layout')
+        return False
 
     # Build the layouts.h file.
     keyboard_c_lines = [GPL2_HEADER_C_LIKE, GENERATED_HEADER_C_LIKE, '#include QMK_KEYBOARD_H', '']
 
-    keyboard_c_lines.extend(_gen_led_configs(kb_info_json, cli.args.rgb_matrix_progmem))
+    keyboard_c_lines.extend(_gen_led_configs(kb_info_json, cli.args.rgb_matrix_progmem, cli.args.rgb_matrix_phases))
     keyboard_c_lines.extend(_gen_matrix_mask(kb_info_json))
     keyboard_c_lines.extend(_gen_joystick_axes(kb_info_json))
     keyboard_c_lines.extend(_gen_chordal_hold_layout(kb_info_json))

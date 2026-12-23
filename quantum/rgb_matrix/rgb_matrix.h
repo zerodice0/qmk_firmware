@@ -147,6 +147,9 @@ enum rgb_matrix_effects {
 
 void eeconfig_update_rgb_matrix_default(void);
 void eeconfig_force_flush_rgb_matrix(void);
+#ifdef RGB_MATRIX_ASYNC_EEPROM
+void eeconfig_finish_rgb_matrix(void);
+#endif
 
 uint8_t rgb_matrix_map_row_column_to_led_kb(uint8_t row, uint8_t column, uint8_t *led_i);
 uint8_t rgb_matrix_map_row_column_to_led(uint8_t row, uint8_t column, uint8_t *led_i);
@@ -231,6 +234,9 @@ void        rgb_matrix_flags_step(void);
 void        rgb_matrix_flags_step_reverse_noeeprom(void);
 void        rgb_matrix_flags_step_reverse(void);
 void        rgb_matrix_update_pwm_buffers(void);
+#ifdef WS2812_FRAME_DELTA
+void        rgb_matrix_request_full_flush(void);
+#endif
 
 #ifdef RGB_MATRIX_MODE_NAME_ENABLE
 const char *rgb_matrix_get_mode_name(uint8_t mode);

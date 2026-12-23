@@ -145,11 +145,60 @@ void nvm_eeconfig_update_steno_mode(uint8_t val) {
 #endif // RGBLIGHT_ENABLE
 
 #ifdef RGB_MATRIX_ENABLE
+#    ifdef RGB_MATRIX_ASYNC_EEPROM
+#        if !defined(__AVR_ATmega32U4__) || defined(EEPROM_DRIVER) || !defined(BOOTLOADER_DFU) || !defined(PROTOCOL_LUFA)
+#            error "RGB_MATRIX_ASYNC_EEPROM requires native ATmega32U4 EEPROM with LUFA and DFU"
+#        endif
+static uint8_t rgb_eeprom_bytes[sizeof(rgb_config_t)];
+static uint8_t rgb_eeprom_remaining;
+
+bool nvm_eeconfig_rgb_matrix_pending(void) {
+    return rgb_eeprom_remaining != 0;
+}
+
+void nvm_eeconfig_rgb_matrix_task(const rgb_config_t *config) {
+    if (config) {
+        // Keep EEPROM and live (including noeeprom) settings independent.
+        memcpy(rgb_eeprom_bytes, config, sizeof(rgb_eeprom_bytes));
+        rgb_eeprom_remaining = sizeof(rgb_eeprom_bytes);
+    }
+    if (!rgb_eeprom_remaining || !eeprom_is_ready()) return;
+
+    do {
+        const uint8_t i = --rgb_eeprom_remaining;
+        uint8_t *const address = (uint8_t *)EECONFIG_RGB_MATRIX + i;
+        const uint8_t value = rgb_eeprom_bytes[i];
+        if (eeprom_read_byte(address) != value) {
+            // Native EEPROM is owned by the foreground; no write can start between these calls.
+            eeprom_write_byte(address, value);
+            return;
+        }
+    } while (rgb_eeprom_remaining);
+}
+
+void nvm_eeconfig_rgb_matrix_drain(void) {
+    while (rgb_eeprom_remaining) {
+        eeprom_busy_wait();
+        nvm_eeconfig_rgb_matrix_task(NULL);
+    }
+    eeprom_busy_wait();
+}
+#    endif
+
 void nvm_eeconfig_read_rgb_matrix(rgb_config_t *rgb_matrix_config) {
+#    ifdef RGB_MATRIX_ASYNC_EEPROM
+    nvm_eeconfig_rgb_matrix_drain();
+#    endif
     eeprom_read_block(rgb_matrix_config, EECONFIG_RGB_MATRIX, sizeof(rgb_config_t));
 }
 void nvm_eeconfig_update_rgb_matrix(const rgb_config_t *rgb_matrix_config) {
+#    ifdef RGB_MATRIX_ASYNC_EEPROM
+    rgb_eeprom_remaining = 0;
+#    endif
     eeprom_update_block(rgb_matrix_config, EECONFIG_RGB_MATRIX, sizeof(rgb_config_t));
+#    ifdef RGB_MATRIX_ASYNC_EEPROM
+    eeprom_busy_wait();
+#    endif
 }
 #endif // RGB_MATRIX_ENABLE
 

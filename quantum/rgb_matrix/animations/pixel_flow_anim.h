@@ -30,6 +30,9 @@ static bool PIXEL_FLOW(effect_params_t* params) {
 
     static uint32_t wait_timer = 0;
     if (wait_timer > g_rgb_timer) {
+#        ifdef RGB_MATRIX_IDLE_FRAMES
+        rgb_repeat_if_unchanged();
+#        endif
         return false;
     }
 

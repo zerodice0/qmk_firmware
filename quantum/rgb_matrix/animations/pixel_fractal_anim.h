@@ -16,6 +16,9 @@ static bool PIXEL_FRACTAL(effect_params_t *params) {
 #        endif
     static uint32_t wait_timer = 0;
 
+#        ifdef RGB_MATRIX_IDLE_FRAMES
+    if (g_rgb_timer <= wait_timer && rgb_repeat_if_unchanged()) return false;
+#        endif
     if (params->init) {
         rgb_matrix_set_color_all(0, 0, 0);
         memset(led, 0, sizeof(led));
@@ -27,6 +30,9 @@ static bool PIXEL_FRACTAL(effect_params_t *params) {
 #        endif
 
     if (g_rgb_timer > wait_timer) {
+#        ifdef RGB_MATRIX_IDLE_FRAMES
+        if (led_min >= led_max && rgb_matrix_check_finished_leds(led_max)) return true;
+#        endif
         rgb_t rgb = rgb_matrix_hsv_to_rgb(rgb_matrix_config.hsv);
         for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
             // Light columns outward from center, mirroring each side

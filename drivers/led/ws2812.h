@@ -93,5 +93,9 @@ void ws2812_init(void);
 void ws2812_set_color(int index, uint8_t red, uint8_t green, uint8_t blue);
 void ws2812_set_color_all(uint8_t red, uint8_t green, uint8_t blue);
 void ws2812_flush(void);
+#ifdef WS2812_FRAME_DELTA
+void ws2812_force_full(void);
+uint16_t ws2812_full_refresh_remaining(void);
+#endif
 
 void ws2812_rgb_to_rgbw(ws2812_led_t *led);

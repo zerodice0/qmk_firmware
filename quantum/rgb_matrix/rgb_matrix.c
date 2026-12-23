@@ -17,8 +17,17 @@
  */
 
 #include "rgb_matrix.h"
+#ifdef WS2812_FRAME_DELTA
+#    if !defined(__AVR__) || !defined(RGB_MATRIX_SPLIT_LOCAL_DRIVER) || !defined(RGB_MATRIX_IDLE_FRAMES)
+#        error "WS2812_FRAME_DELTA requires an AVR local WS2812 driver and RGB idle frames"
+#    endif
+#    include "ws2812.h"
+#endif
 #include "progmem.h"
 #include "eeconfig.h"
+#ifdef RGB_MATRIX_ASYNC_EEPROM
+#    include "nvm_eeconfig.h"
+#endif
 #include "keyboard.h"
 #include "sync_timer.h"
 #include "debug.h"
@@ -47,8 +56,26 @@ rgb_t rgb_matrix_hsv_to_rgb(hsv_t hsv) {
     return hsv_to_rgb(hsv);
 }
 
+#ifdef RGB_MATRIX_SPLIT_LOCAL_DRIVER
+static void rgb_matrix_set_color_local(uint8_t led_index, rgb_t rgb);
+#endif
+
 // Generic effect runners
 #include "rgb_matrix_runners.inc"
+
+#ifdef RGB_MATRIX_IDLE_FRAMES
+#    ifndef RGB_MATRIX_SKIP_STATIC_FRAMES
+#        error "RGB_MATRIX_IDLE_FRAMES requires RGB_MATRIX_SKIP_STATIC_FRAMES"
+#    endif
+static bool rgb_frame_can_repeat;
+static bool rgb_frame_repeated;
+static bool rgb_input_wake;
+
+static inline bool rgb_repeat_if_unchanged(void) {
+    rgb_frame_repeated = rgb_frame_can_repeat;
+    return rgb_frame_repeated;
+}
+#endif
 
 #ifdef RGB_MATRIX_COMPACT_EFFECTS
 #    if defined(ENABLE_RGB_MATRIX_JELLYBEAN_RAINDROPS) || defined(ENABLE_RGB_MATRIX_PIXEL_RAIN) || defined(ENABLE_RGB_MATRIX_PIXEL_FLOW)
@@ -117,6 +144,90 @@ static rgb_task_states rgb_task_state     = SYNCING;
 static rgb_config_t rgb_static_config;
 static bool         rgb_static_dirty;
 
+#    ifdef RGB_MATRIX_IDLE_FRAMES
+#        ifndef WS2812_FRAME_DELTA
+static uint32_t rgb_last_flush;
+#        endif
+#        ifdef RGB_MATRIX_KEYREACTIVE_ENABLED
+static bool rgb_reactive_faded;
+
+static __attribute__((optimize("no-tree-switch-conversion"))) bool rgb_reactive_is_faded(uint8_t effect) {
+    uint16_t limit;
+    uint16_t ceiling = UINT16_MAX;
+    switch (effect) {
+#            if defined(ENABLE_RGB_MATRIX_SOLID_REACTIVE) && !defined(RGB_MATRIX_SOLID_REACTIVE_GRADIENT_MODE)
+        case RGB_MATRIX_SOLID_REACTIVE:
+#            endif
+#            ifdef ENABLE_RGB_MATRIX_SOLID_REACTIVE_SIMPLE
+        case RGB_MATRIX_SOLID_REACTIVE_SIMPLE:
+#            endif
+#            if defined(ENABLE_RGB_MATRIX_SOLID_REACTIVE_SIMPLE) || (defined(ENABLE_RGB_MATRIX_SOLID_REACTIVE) && !defined(RGB_MATRIX_SOLID_REACTIVE_GRADIENT_MODE))
+            limit = 255;
+            break;
+#            endif
+#            if defined(ENABLE_RGB_MATRIX_SOLID_REACTIVE_WIDE) || defined(ENABLE_RGB_MATRIX_SOLID_REACTIVE_MULTIWIDE)
+#                ifdef ENABLE_RGB_MATRIX_SOLID_REACTIVE_WIDE
+        case RGB_MATRIX_SOLID_REACTIVE_WIDE:
+#                endif
+#                ifdef ENABLE_RGB_MATRIX_SOLID_REACTIVE_MULTIWIDE
+        case RGB_MATRIX_SOLID_REACTIVE_MULTIWIDE:
+#                endif
+            limit   = 255;
+            ceiling = UINT16_MAX - 255 * 5;
+            break;
+#            endif
+#            if defined(ENABLE_RGB_MATRIX_SOLID_REACTIVE_CROSS) || defined(ENABLE_RGB_MATRIX_SOLID_REACTIVE_MULTICROSS)
+#                ifdef ENABLE_RGB_MATRIX_SOLID_REACTIVE_CROSS
+        case RGB_MATRIX_SOLID_REACTIVE_CROSS:
+#                endif
+#                ifdef ENABLE_RGB_MATRIX_SOLID_REACTIVE_MULTICROSS
+        case RGB_MATRIX_SOLID_REACTIVE_MULTICROSS:
+#                endif
+            limit   = 255;
+            ceiling = UINT16_MAX - 2 * 255;
+            break;
+#            endif
+#            if defined(ENABLE_RGB_MATRIX_SOLID_REACTIVE_NEXUS) || defined(ENABLE_RGB_MATRIX_SOLID_REACTIVE_MULTINEXUS)
+#                ifdef ENABLE_RGB_MATRIX_SOLID_REACTIVE_NEXUS
+        case RGB_MATRIX_SOLID_REACTIVE_NEXUS:
+#                endif
+#                ifdef ENABLE_RGB_MATRIX_SOLID_REACTIVE_MULTINEXUS
+        case RGB_MATRIX_SOLID_REACTIVE_MULTINEXUS:
+#                endif
+            limit = 255 + 72;
+            break;
+#            endif
+#            if defined(ENABLE_RGB_MATRIX_SPLASH) || defined(ENABLE_RGB_MATRIX_MULTISPLASH) || defined(ENABLE_RGB_MATRIX_SOLID_SPLASH) || defined(ENABLE_RGB_MATRIX_SOLID_MULTISPLASH)
+#                ifdef ENABLE_RGB_MATRIX_SPLASH
+        case RGB_MATRIX_SPLASH:
+#                endif
+#                ifdef ENABLE_RGB_MATRIX_MULTISPLASH
+        case RGB_MATRIX_MULTISPLASH:
+#                endif
+#                ifdef ENABLE_RGB_MATRIX_SOLID_SPLASH
+        case RGB_MATRIX_SOLID_SPLASH:
+#                endif
+#                ifdef ENABLE_RGB_MATRIX_SOLID_MULTISPLASH
+        case RGB_MATRIX_SOLID_MULTISPLASH:
+#                endif
+            limit = 2 * 255;
+            break;
+#            endif
+        default:
+            return false;
+    }
+
+    // Keep the original hits: lower speeds and 16-bit effect sums can make them visible again.
+    const uint8_t speed = qadd8(rgb_matrix_config.speed, 1);
+    for (uint8_t i = 0; i < g_last_hit_tracker.count; ++i) {
+        const uint16_t tick = scale16by8(g_last_hit_tracker.tick[i], speed);
+        if (tick < limit || tick > ceiling) return false;
+    }
+    return true;
+}
+#        endif
+#    endif
+
 static bool rgb_effect_is_static(uint8_t effect) {
     switch (effect) {
         case RGB_MATRIX_NONE:
@@ -152,6 +263,22 @@ const uint8_t k_rgb_matrix_split[2] = RGB_MATRIX_SPLIT;
 #endif
 
 EECONFIG_DEBOUNCE_HELPER(rgb_matrix, rgb_matrix_config);
+
+#ifdef RGB_MATRIX_ASYNC_EEPROM
+static void rgb_matrix_eeprom_task(void) {
+    if (dirty_rgb_matrix) {
+        dirty_rgb_matrix = false;
+        nvm_eeconfig_rgb_matrix_task(&rgb_matrix_config);
+    } else if (nvm_eeconfig_rgb_matrix_pending()) {
+        nvm_eeconfig_rgb_matrix_task(NULL);
+    }
+}
+
+void eeconfig_finish_rgb_matrix(void) {
+    rgb_matrix_eeprom_task();
+    nvm_eeconfig_rgb_matrix_drain();
+}
+#endif
 
 void eeconfig_force_flush_rgb_matrix(void) {
     eeconfig_flush_rgb_matrix(true);
@@ -210,6 +337,13 @@ void rgb_matrix_update_pwm_buffers(void) {
     rgb_matrix_driver.flush();
 }
 
+#ifdef WS2812_FRAME_DELTA
+void rgb_matrix_request_full_flush(void) {
+    ws2812_force_full();
+    rgb_static_dirty = true;
+}
+#endif
+
 #ifndef RGB_MATRIX_SPLIT_LOCAL_DRIVER
 __attribute__((weak))
 #endif
@@ -232,6 +366,15 @@ int rgb_matrix_led_index(int index) {
 #endif
     return index;
 }
+
+#ifdef RGB_MATRIX_SPLIT_LOCAL_DRIVER
+static void rgb_matrix_set_color_local(uint8_t led_index, rgb_t rgb) {
+#    ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+    rgb_static_dirty = true;
+#    endif
+    rgb_matrix_driver.set_color(led_index, rgb.r, rgb.g, rgb.b);
+}
+#endif
 
 void rgb_matrix_set_color(int index, uint8_t red, uint8_t green, uint8_t blue) {
     const int led_index = rgb_matrix_led_index(index);
@@ -285,6 +428,10 @@ void rgb_matrix_handle_key_event(uint8_t row, uint8_t col, bool pressed) {
         led_count = rgb_matrix_map_row_column_to_led(row, col, led);
     }
 
+#    ifdef RGB_MATRIX_IDLE_FRAMES
+    if (led_count && rgb_frame_repeated && rgb_reactive_faded) rgb_input_wake = true;
+#    endif
+
     if (last_hit_buffer.count + led_count > LED_HITS_TO_REMEMBER) {
 #    ifndef RGB_MATRIX_REACTIVE_INDEX_ONLY
         memmove(&last_hit_buffer.x[0], &last_hit_buffer.x[led_count], LED_HITS_TO_REMEMBER - led_count);
@@ -315,6 +462,9 @@ void rgb_matrix_handle_key_event(uint8_t row, uint8_t col, bool pressed) {
 #    endif // defined(RGB_MATRIX_KEYRELEASES)
     {
         if (rgb_matrix_config.mode == RGB_MATRIX_TYPING_HEATMAP) {
+#    ifdef RGB_MATRIX_IDLE_FRAMES
+            if (rgb_last_effect == RGB_MATRIX_TYPING_HEATMAP && rgb_frame_repeated && !heatmap_lit) rgb_input_wake = true;
+#    endif
             process_rgb_matrix_typing_heatmap(row, col);
         }
     }
@@ -355,10 +505,20 @@ static bool rgb_matrix_none(effect_params_t *params) {
 }
 
 static void rgb_task_timers(void) {
-#if defined(RGB_MATRIX_KEYREACTIVE_ENABLED)
-    uint32_t deltaTime = sync_timer_elapsed32(rgb_timer_buffer);
-#endif // defined(RGB_MATRIX_KEYREACTIVE_ENABLED)
+#ifdef KEYBOARD_IDLE_LOOP_GATE
+    // Use the same sample to age the hits and advance their time base.
+    const uint32_t now = sync_timer_read32();
+#    ifdef RGB_MATRIX_KEYREACTIVE_ENABLED
+    const uint32_t deltaTime = now - rgb_timer_buffer;
+    if (!deltaTime) return;
+#    endif
+    rgb_timer_buffer = now;
+#else
+#    ifdef RGB_MATRIX_KEYREACTIVE_ENABLED
+    const uint32_t deltaTime = sync_timer_elapsed32(rgb_timer_buffer);
+#    endif
     rgb_timer_buffer = sync_timer_read32();
+#endif
 
     // Update double buffer last hit timers
 #ifdef RGB_MATRIX_KEYREACTIVE_ENABLED
@@ -418,14 +578,31 @@ bool rgb_matrix_idle_config_changed(void) {
 
 uint8_t rgb_matrix_idle_budget(void) {
     if (rgb_task_state != SYNCING || rgb_matrix_idle_config_changed()) return 0;
+#    ifdef RGB_MATRIX_ASYNC_EEPROM
+    if (nvm_eeconfig_rgb_matrix_pending()) return 0;
+#    endif
     const uint8_t effect = rgb_effect_to_render();
     if (effect != rgb_last_effect) return 0;
     if (effect == RGB_MATRIX_NONE) return 100;
-    if (!rgb_effect_is_static(effect)) return 0;
-
-    const uint32_t elapsed = sync_timer_elapsed32(g_rgb_timer);
-    if (elapsed >= RGB_MATRIX_STATIC_REFRESH_MS) return 0;
-    uint32_t remaining = RGB_MATRIX_STATIC_REFRESH_MS - elapsed;
+    uint32_t remaining;
+#    ifdef WS2812_FRAME_DELTA
+    if (rgb_effect_is_static(effect)) {
+        remaining = ws2812_full_refresh_remaining();
+    } else
+#    endif
+    {
+#    if defined(WS2812_FRAME_DELTA)
+        const uint16_t interval = RGB_MATRIX_LED_FLUSH_LIMIT;
+#    elif defined(RGB_MATRIX_IDLE_FRAMES)
+        const uint16_t interval = rgb_effect_is_static(effect) ? RGB_MATRIX_STATIC_REFRESH_MS : RGB_MATRIX_LED_FLUSH_LIMIT;
+#    else
+        if (!rgb_effect_is_static(effect)) return 0;
+        const uint16_t interval = RGB_MATRIX_STATIC_REFRESH_MS;
+#    endif
+        const uint32_t elapsed = sync_timer_elapsed32(g_rgb_timer);
+        if (elapsed >= interval) return 0;
+        remaining = interval - elapsed;
+    }
 #    if RGB_MATRIX_TIMEOUT > 0
     const uint32_t activity = last_input_activity_elapsed();
     if (activity > RGB_MATRIX_TIMEOUT) return 0;
@@ -436,7 +613,23 @@ uint8_t rgb_matrix_idle_budget(void) {
 #endif
 
 static void rgb_task_sync(void) {
+#ifdef RGB_MATRIX_ASYNC_EEPROM
+    rgb_matrix_eeprom_task();
+#else
     eeconfig_flush_rgb_matrix(false);
+#endif
+#ifdef RGB_MATRIX_IDLE_FRAMES
+    // An input can start the next frame immediately once the effect has settled.
+    if (rgb_input_wake) {
+        rgb_task_state = STARTING;
+        return;
+    }
+#endif
+#if defined(KEYBOARD_IDLE_LOOP_GATE) && defined(RGB_MATRIX_SKIP_STATIC_FRAMES)
+    if ((!rgb_matrix_config.enable || suspend_state) && rgb_last_effect == RGB_MATRIX_NONE &&
+        rgb_matrix_config.enable == rgb_last_enable && rgb_matrix_config.flags == rgb_effect_params.flags &&
+        !rgb_static_dirty) return;
+#endif
 #ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
     const uint32_t elapsed = sync_timer_elapsed32(g_rgb_timer);
     if (elapsed < RGB_MATRIX_LED_FLUSH_LIMIT) {
@@ -448,7 +641,13 @@ static void rgb_task_sync(void) {
             if (rgb_matrix_config.enable == rgb_last_enable && rgb_matrix_config.flags == rgb_effect_params.flags) {
                 return;
             }
-        } else if (elapsed < RGB_MATRIX_STATIC_REFRESH_MS && rgb_static_config_matches()) {
+        } else if (
+#    ifdef WS2812_FRAME_DELTA
+            ws2812_full_refresh_remaining() &&
+#    else
+            elapsed < RGB_MATRIX_STATIC_REFRESH_MS &&
+#    endif
+            rgb_static_config_matches()) {
             return;
         }
     }
@@ -459,18 +658,72 @@ static void rgb_task_sync(void) {
 #endif
 }
 
+#if defined(RGB_MATRIX_IDLE_FRAMES) && defined(KEYBOARD_IDLE_SCHEDULER)
+#    define RGB_FRAME_PERIOD (RGB_MATRIX_LED_FLUSH_LIMIT + 1)
+STATIC_ASSERT(RGB_FRAME_PERIOD < UINT8_MAX, "RGB frame period must fit in a byte");
+
+// Keep the LED sends of the two halves half a frame apart. Back-to-back sends
+// would delay a master key twice: by its own send and by the other half's reply.
+static bool rgb_frame_aligned(uint32_t start) {
+#    ifdef SPLIT_KEYBOARD
+    if (!is_keyboard_master()) start -= RGB_FRAME_PERIOD / 2;
+#        if RGB_MATRIX_LED_FLUSH_LIMIT == 16
+    // 256 % 17 is 1, so the digit sum in base 256 has the same remainder.
+    uint16_t sum = (uint8_t)start;
+    sum += (uint8_t)(start >> 8);
+    sum += (uint8_t)(start >> 16);
+    sum += (uint8_t)(start >> 24);
+    return !(sum % RGB_FRAME_PERIOD);
+#        else
+    return !(start % RGB_FRAME_PERIOD);
+#        endif
+#    else
+    return true;
+#    endif
+}
+#endif
+
 static void rgb_task_start(void) {
-    // reset iter
+#if defined(RGB_MATRIX_IDLE_FRAMES) && defined(KEYBOARD_IDLE_SCHEDULER)
+    const uint8_t effect = rgb_effect_to_render();
+    if (!rgb_input_wake && effect == rgb_last_effect && !rgb_effect_is_static(effect)
+#    ifdef ENABLE_RGB_MATRIX_RAINDROPS
+        && effect != RGB_MATRIX_RAINDROPS
+#    endif
+#    ifdef ENABLE_RGB_MATRIX_JELLYBEAN_RAINDROPS
+        && effect != RGB_MATRIX_JELLYBEAN_RAINDROPS
+#    endif
+    ) {
+        // SYNCING and STARTING run on separate ticks. Do not accumulate wake jitter.
+        const uint32_t elapsed = rgb_timer_buffer - g_rgb_timer;
+        if (elapsed < RGB_FRAME_PERIOD) return;
+        // Slip one tick per frame until this half reaches its slot.
+        const uint8_t step = RGB_FRAME_PERIOD + !rgb_frame_aligned(g_rgb_timer);
+        if (elapsed < step) return;
+        g_rgb_timer = elapsed < 2 * RGB_FRAME_PERIOD ? g_rgb_timer + step : rgb_timer_buffer;
+    } else {
+        g_rgb_timer = rgb_timer_buffer;
+    }
     rgb_effect_params.iter = 0;
+#else
+    rgb_effect_params.iter = 0;
+    g_rgb_timer          = rgb_timer_buffer;
+#endif
 
     // update double buffers
-    g_rgb_timer = rgb_timer_buffer;
+#ifdef RGB_MATRIX_IDLE_FRAMES
+    rgb_input_wake = false;
+#endif
 #ifdef RGB_MATRIX_KEYREACTIVE_ENABLED
     g_last_hit_tracker = last_hit_buffer;
 #endif // RGB_MATRIX_KEYREACTIVE_ENABLED
 
 #ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
+#    if defined(RGB_MATRIX_IDLE_FRAMES) && defined(KEYBOARD_IDLE_SCHEDULER)
+    rgb_current_effect = effect;
+#    else
     rgb_current_effect = rgb_effect_to_render();
+#    endif
 #else
     // Ideally we would also stop sending zeros to the LED driver PWM buffers
     // while suspended and just do a software shutdown. This is a cheap hack for now.
@@ -563,11 +816,19 @@ static void rgb_task_render(uint8_t effect) {
 }
 
 static void rgb_task_flush(uint8_t effect) {
+#ifdef WS2812_FRAME_DELTA
+    if ((effect == RGB_MATRIX_NONE) != (rgb_last_effect == RGB_MATRIX_NONE) || rgb_matrix_config.enable != rgb_last_enable) {
+        ws2812_force_full();
+    }
+#endif
     // update last trackers after the first full render so we can init over several frames
     rgb_last_effect = effect;
     rgb_last_enable = rgb_matrix_config.enable;
 
     // update pwm buffers
+#if defined(RGB_MATRIX_IDLE_FRAMES) && !defined(WS2812_FRAME_DELTA)
+    rgb_last_flush = g_rgb_timer;
+#endif
     rgb_matrix_update_pwm_buffers();
 
     // next task
@@ -587,13 +848,38 @@ void rgb_matrix_task(void) {
 #ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
             bool dirty = false;
             if (!rgb_effect_params.iter) {
+#    ifdef RGB_MATRIX_IDLE_FRAMES
+                rgb_frame_repeated   = false;
+                rgb_frame_can_repeat = !rgb_static_dirty && effect == rgb_last_effect && rgb_matrix_config.enable == rgb_last_enable && rgb_static_config_matches();
+#        ifdef RGB_MATRIX_KEYREACTIVE_ENABLED
+                const bool faded = rgb_reactive_is_faded(effect);
+                if (faded && rgb_reactive_faded) rgb_repeat_if_unchanged();
+                rgb_reactive_faded = faded;
+#        endif
+#    endif
                 rgb_static_config = rgb_matrix_config;
             } else {
                 // Keep external writes and split updates between render chunks.
                 dirty = rgb_static_dirty || !rgb_static_config_matches();
             }
 #endif
-            rgb_task_render(effect);
+#ifdef RGB_MATRIX_IDLE_FRAMES
+            if (!rgb_frame_repeated)
+#endif
+                rgb_task_render(effect);
+#ifdef RGB_MATRIX_IDLE_FRAMES
+            if (rgb_frame_repeated) {
+                // Latch the regular frame clock even when the pixels do not change.
+#    ifdef WS2812_FRAME_DELTA
+                rgb_task_state = ws2812_full_refresh_remaining() ? SYNCING : FLUSHING;
+#    else
+                // Refresh a little early so quantization does not extend the recovery interval.
+                STATIC_ASSERT(RGB_MATRIX_STATIC_REFRESH_MS > RGB_MATRIX_LED_FLUSH_LIMIT, "RGB refresh must exceed a frame");
+                rgb_task_state = g_rgb_timer - rgb_last_flush >= RGB_MATRIX_STATIC_REFRESH_MS - RGB_MATRIX_LED_FLUSH_LIMIT ? FLUSHING : SYNCING;
+#    endif
+                break;
+            }
+#endif
             if (effect) {
                 if (rgb_task_state == FLUSHING) { // ensure we only draw basic indicators once rendering is finished
                     rgb_matrix_indicators();
@@ -707,6 +993,9 @@ void rgb_matrix_init(void) {
 
 void rgb_matrix_set_suspend_state(bool state) {
 #ifdef RGB_MATRIX_SLEEP
+#    ifdef WS2812_FRAME_DELTA
+    if (state != suspend_state) rgb_matrix_request_full_flush();
+#    endif
     if (state && !suspend_state) { // only run if turning off, and only once
 #    ifdef RGB_MATRIX_SKIP_STATIC_FRAMES
         rgb_matrix_set_color_all(0, 0, 0);

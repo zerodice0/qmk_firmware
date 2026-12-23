@@ -16,7 +16,13 @@ RGB_MATRIX_EFFECT(TYPING_HEATMAP)
 #        ifndef RGB_MATRIX_TYPING_HEATMAP_AREA_LIMIT
 #            define RGB_MATRIX_TYPING_HEATMAP_AREA_LIMIT 16
 #        endif
+#        ifdef RGB_MATRIX_IDLE_FRAMES
+static bool heatmap_lit;
+#        endif
 void process_rgb_matrix_typing_heatmap(uint8_t row, uint8_t col) {
+#        ifdef RGB_MATRIX_IDLE_FRAMES
+    heatmap_lit = true;
+#        endif
 #        ifdef RGB_MATRIX_TYPING_HEATMAP_SLIM
     // Limit effect to pressed keys
     g_rgb_frame_buffer[row][col] = qadd8(g_rgb_frame_buffer[row][col], RGB_MATRIX_TYPING_HEATMAP_INCREASE_STEP);
@@ -84,6 +90,10 @@ bool TYPING_HEATMAP(effect_params_t* params) {
         if (decrease_heatmap_values) {
             heatmap_decrease_timer = timer_read();
         }
+#        ifdef RGB_MATRIX_IDLE_FRAMES
+        if (!heatmap_lit && rgb_repeat_if_unchanged()) return false;
+        heatmap_lit = false;
+#        endif
     }
 
     // Render heatmap & decrease
@@ -113,6 +123,9 @@ bool TYPING_HEATMAP(effect_params_t* params) {
                 }
             }
 
+#        ifdef RGB_MATRIX_IDLE_FRAMES
+            if (processed && val) heatmap_lit = true;
+#        endif
             if (processed && decrease_heatmap_values) {
                 g_rgb_frame_buffer[row][col] = qsub8(val, 1);
             }

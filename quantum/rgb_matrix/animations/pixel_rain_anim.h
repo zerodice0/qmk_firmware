@@ -9,6 +9,9 @@ static bool PIXEL_RAIN(effect_params_t* params) {
     static uint8_t  index = 0;
     static uint32_t timer = 0;
 
+#        ifdef RGB_MATRIX_IDLE_FRAMES
+    if (g_rgb_timer <= timer && rgb_repeat_if_unchanged()) return false;
+#        endif
     if (params->iter == 0 && params->init) {
         index = random8_max(RGB_MATRIX_LED_COUNT);
     }

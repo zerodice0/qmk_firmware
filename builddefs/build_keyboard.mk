@@ -377,13 +377,19 @@ ifneq ($(COMMUNITY_POST_CONFIG_H),)
 endif
 
 CONFIG_H += $(INTERMEDIATE_OUTPUT)/src/info_config.h
+DEFAULT_KEYBOARD_BASENAME := default_keyboard
 ifeq ($(strip $(RGB_MATRIX_LED_CONFIG_PROGMEM)), yes)
     OPT_DEFS += -DRGB_MATRIX_LED_CONFIG_PROGMEM
-    DEFAULT_KEYBOARD_C := $(INTERMEDIATE_OUTPUT)/src/default_keyboard_progmem.c
+    DEFAULT_KEYBOARD_BASENAME := $(DEFAULT_KEYBOARD_BASENAME)_progmem
     GENERATE_KEYBOARD_C_FLAGS := --rgb-matrix-progmem
-else
-    DEFAULT_KEYBOARD_C := $(INTERMEDIATE_OUTPUT)/src/default_keyboard.c
 endif
+ifeq ($(strip $(RGB_MATRIX_PRECOMPUTED_PHASES)), yes)
+    OPT_DEFS += -DRGB_MATRIX_PRECOMPUTED_PHASES
+    DEFAULT_KEYBOARD_BASENAME := $(DEFAULT_KEYBOARD_BASENAME)_phases
+    GENERATE_KEYBOARD_C_FLAGS += --rgb-matrix-phases
+    GENERATE_KEYBOARD_C_DEPS += lib/python/qmk/cli/generate/keyboard_c.py
+endif
+DEFAULT_KEYBOARD_C := $(INTERMEDIATE_OUTPUT)/src/$(DEFAULT_KEYBOARD_BASENAME).c
 KEYBOARD_SRC += $(DEFAULT_KEYBOARD_C)
 
 $(INTERMEDIATE_OUTPUT)/src/info_config.h: $(DD_CONFIG_FILES)
@@ -391,7 +397,7 @@ $(INTERMEDIATE_OUTPUT)/src/info_config.h: $(DD_CONFIG_FILES)
 	$(eval CMD=$(QMK_BIN) generate-config-h --quiet --keyboard $(KEYBOARD) --output $(INTERMEDIATE_OUTPUT)/src/info_config.h)
 	@$(BUILD_CMD)
 
-$(DEFAULT_KEYBOARD_C): $(DD_CONFIG_FILES)
+$(DEFAULT_KEYBOARD_C): $(DD_CONFIG_FILES) $(GENERATE_KEYBOARD_C_DEPS)
 	@$(SILENT) || printf "$(MSG_GENERATING) $@" | $(AWK_CMD)
 	$(eval CMD=$(QMK_BIN) generate-keyboard-c --quiet --keyboard $(KEYBOARD) $(GENERATE_KEYBOARD_C_FLAGS) --output $@)
 	@$(BUILD_CMD)

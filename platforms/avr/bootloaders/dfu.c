@@ -19,6 +19,10 @@
 #include <avr/wdt.h>
 #include <util/delay.h>
 
+#ifdef RGB_MATRIX_ASYNC_EEPROM
+#    include "rgb_matrix.h"
+#endif
+
 #define FLASH_SIZE (FLASHEND + 1L)
 
 /** \brief Entering the Bootloader via Software
@@ -29,6 +33,9 @@
 uint32_t reset_key __attribute__((section(".noinit,\"aw\",@nobits;")));
 
 __attribute__((weak)) void bootloader_jump(void) {
+#ifdef RGB_MATRIX_ASYNC_EEPROM
+    eeconfig_finish_rgb_matrix();
+#endif
     UDCON  = 1;
     USBCON = (1 << FRZCLK); // disable USB
     UCSR1B = 0;
@@ -42,6 +49,9 @@ __attribute__((weak)) void bootloader_jump(void) {
 }
 
 __attribute__((weak)) void mcu_reset(void) {
+#ifdef RGB_MATRIX_ASYNC_EEPROM
+    eeconfig_finish_rgb_matrix();
+#endif
     // watchdog reset
     wdt_enable(WDTO_250MS);
     for (;;)

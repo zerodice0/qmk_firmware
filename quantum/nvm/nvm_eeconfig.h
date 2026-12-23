@@ -57,6 +57,11 @@ void    nvm_eeconfig_update_steno_mode(uint8_t val);
 typedef union rgb_config_t rgb_config_t;
 void                       nvm_eeconfig_read_rgb_matrix(rgb_config_t *rgb_matrix_config);
 void                       nvm_eeconfig_update_rgb_matrix(const rgb_config_t *rgb_matrix_config);
+#    ifdef RGB_MATRIX_ASYNC_EEPROM
+void nvm_eeconfig_rgb_matrix_task(const rgb_config_t *config);
+bool nvm_eeconfig_rgb_matrix_pending(void);
+void nvm_eeconfig_rgb_matrix_drain(void);
+#    endif
 #endif
 
 #ifdef LED_MATRIX_ENABLE
