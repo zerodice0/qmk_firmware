@@ -405,13 +405,18 @@ static bool usb_idle_check(Firmware *fw, unsigned master, bool lost_alert) {
     ok &= usb_wait(&b, &now, idle_state, USB_SUSPENDED, 1004 * US);
     const uint64_t suspend_latency = now - suspend_start;
 
+    // simavr leaves Timer0 running in Power-down, so a tick can already be
+    // pending at each wake. Count delivered ticks instead of allowing slack.
+    b.measure_start = now;
+    b.measure_end = now + 37 * MS;
+    const unsigned ticks_before = board->tick_entries;
     const unsigned count_before = board->wdt_entries;
     const uint16_t clock_before = avr->data[fw->clock] | (uint16_t)avr->data[fw->clock + 1] << 8;
     run_to(&b, now += 37 * MS, NULL, NULL);
     const uint16_t clock_after = avr->data[fw->clock] | (uint16_t)avr->data[fw->clock + 1] << 8;
     const unsigned compensation = board->wdt_entries - count_before;
     const uint16_t elapsed = clock_after - clock_before;
-    ok &= compensation >= 2 && elapsed >= compensation * 17 && elapsed <= compensation * 17 + 4;
+    ok &= compensation >= 2 && elapsed == compensation * 17 + (board->tick_entries - ticks_before);
 
     if (lost_alert) b.drop_notifications = UINT_MAX;
     const Key remote = input_key[master ^ 1];

@@ -24,7 +24,8 @@ enum { UP, DOWN, DIRECTIONS };
 enum { MATRIX, REPORT, TARGETS };
 enum { ROWS = 5, COLS = 6, REPORT_SIZE = 8, LED_BYTES = 34 * 3 };
 enum { HZ = 16000000, US = HZ / 1000000, MS = HZ / 1000, FLASH_SIZE = 32768 };
-enum { INPUT_SAMPLES = 16, LED_SAMPLES = 16, CPU_SECONDS = 2, BOOT = 750 * MS };
+enum { INPUT_SAMPLES = 100, LED_SAMPLES = 16, CPU_SECONDS = 2, BOOT = 750 * MS };
+enum { FULL_FRAME_MS = 1020 }; // The 1000 ms refresh interval plus one frame.
 enum { RGB_RENDERING = 1 }; // QMK rgb_task_states; STARTING latches g_rgb_timer first.
 #define NEVER UINT64_MAX
 
@@ -62,14 +63,14 @@ typedef struct {
 typedef struct {
     uint8_t value[LED_BYTES], phase[LED_SAMPLES][LED_BYTES];
     unsigned samples, frames;
-    uint64_t last, max_gap;
+    uint64_t last, max_gap, full_gap;
     bool bad_state, changed;
 } LedResult;
 
 typedef struct {
     bool high;
     unsigned bits;
-    uint64_t rise, fall;
+    uint64_t rise, fall, full_at;
     uint8_t clock[4], data[LED_BYTES];
     unsigned frames;
     bool discard_first, phase_rendered, clock_overridden;
@@ -521,13 +522,19 @@ static bool solid(const uint8_t *colors)
 static void latch_frame(const Bench *b, Board *board)
 {
     Strip *strip = &board->strip;
-    if (strip->bits != LED_BYTES * 8)
-        fail("%s PE6: LED frame has %u bits, expected %u", side_name[board->side], strip->bits, LED_BYTES * 8);
-    strip->bits = 0;
-    ++strip->frames;
-    memcpy(strip->latched, strip->data, LED_BYTES);
+    if (!strip->bits || strip->bits > LED_BYTES * 8 || strip->bits % 24)
+        fail("%s PE6: invalid LED frame length (%u bits)", side_name[board->side], strip->bits);
     LedResult *result = strip->result;
     uint64_t at = strip->fall + 50 * US;
+    if (strip->bits == LED_BYTES * 8) {
+        if (result && !b->controlled_phase && at - strip->full_at > result->full_gap) result->full_gap = at - strip->full_at;
+        strip->full_at = at;
+    } else if (!strip->frames) {
+        fail("%s PE6: the first LED frame has %u bits, expected %u", side_name[board->side], strip->bits, LED_BYTES * 8);
+    }
+    memcpy(strip->latched, strip->data, strip->bits / 8);
+    strip->bits = 0;
+    ++strip->frames;
     if (!result) return;
     if (b->controlled_phase) {
         // A render may have been partially completed when phase control began.
@@ -715,7 +722,8 @@ static void control_phase(const Bench *b, Board *board)
         strip->clock_overridden = true;
         strip->phase_rendered = true;
         memcpy(strip->clock, timer, sizeof(strip->clock));
-        uint32_t phase = 500 + strip->result->samples * 137;
+        // Give the discarded frame its own phase: identical frames need not be sent again.
+        uint32_t phase = strip->discard_first ? 363 : 500 + strip->result->samples * 137;
         for (unsigned i = 0; i < sizeof(strip->clock); ++i) timer[i] = phase >> (8 * i);
     }
 }
@@ -1062,6 +1070,15 @@ static bool cpu_check_master(Firmware *fw, unsigned mode, bool typing, Results *
             printf("  FAIL %s RGB mode did not sync: %#02x, expected %#02x\n",
                    side_name[s], board->avr->data[fw->rgb], requested);
             ok = false;
+        }
+        if (b.effect) {
+            // Partial frames must not postpone the periodic repair of every LED.
+            if (end - board->strip.full_at > led->full_gap) led->full_gap = end - board->strip.full_at;
+            if (led->full_gap > FULL_FRAME_MS * MS) {
+                printf("  FAIL %s RGB %u: %.1f ms without a full LED frame (limit %u)\n",
+                       side_name[s], b.effect, led->full_gap / (double)MS, FULL_FRAME_MS);
+                ok = false;
+            }
         }
         if (b.effect <= 1) {
             bool valid = b.effect ? solid(led->value) : black(led->value);
