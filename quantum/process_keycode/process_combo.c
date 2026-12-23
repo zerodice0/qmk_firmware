@@ -27,6 +27,10 @@
 #include "action_util.h"
 #include "keymap_introspection.h"
 
+#ifdef COMBO_KEY_INDEX
+#    include <string.h>
+#endif
+
 __attribute__((weak)) void process_combo_event(uint16_t combo_index, bool pressed) {}
 
 #ifndef COMBO_ONLY_FROM_LAYER
@@ -149,6 +153,74 @@ static queued_combo_t combo_buffer[COMBO_BUFFER_LENGTH];
         } while (0)
 #endif
 
+#ifdef COMBO_KEY_INDEX
+#    ifndef COMBO_KEY_INDEX_MAX_ENTRIES
+#        define COMBO_KEY_INDEX_MAX_ENTRIES 128
+#    endif
+#    ifndef COMBO_KEY_INDEX_MAX_COMBOS
+#        define COMBO_KEY_INDEX_MAX_COMBOS 64
+#    endif
+#    if COMBO_KEY_INDEX_MAX_ENTRIES < 1 || COMBO_KEY_INDEX_MAX_ENTRIES > UINT16_MAX || COMBO_KEY_INDEX_MAX_COMBOS < 1 || COMBO_KEY_INDEX_MAX_COMBOS > UINT16_MAX
+#        error "Combo index capacities must be between 1 and 65535"
+#    endif
+
+static keycode_index_entry_t combo_key_index[COMBO_KEY_INDEX_MAX_ENTRIES];
+static uint16_t              combo_key_index_size;
+static keycode_index_state_t combo_key_index_state;
+
+// A set bit means the combo has one entry in the pending reset list.
+static uint8_t  dirty_combo_bits[(COMBO_KEY_INDEX_MAX_COMBOS + 7UL) / 8];
+static uint16_t dirty_combos[COMBO_KEY_INDEX_MAX_COMBOS];
+static uint16_t dirty_combo_count;
+
+static void track_dirty_combo(uint16_t index, const combo_t *combo) {
+    if (combo_key_index_state != KEYCODE_INDEX_READY || COMBO_ACTIVE(combo) || (!COMBO_STATE(combo) && !COMBO_DISABLED(combo))) {
+        return;
+    }
+
+    uint8_t mask = 1U << (index % 8);
+    if (!(dirty_combo_bits[index / 8] & mask)) {
+        dirty_combo_bits[index / 8] |= mask;
+        dirty_combos[dirty_combo_count++] = index;
+    }
+}
+
+void combo_rebuild_key_index(void) {
+    combo_key_index_state = KEYCODE_INDEX_UNBUILT;
+}
+
+static void build_combo_key_index(void) {
+    uint16_t count = combo_count();
+    if (count > COMBO_KEY_INDEX_MAX_COMBOS) {
+        combo_key_index_state = KEYCODE_INDEX_OVERFLOW;
+        return;
+    }
+
+    memset(dirty_combo_bits, 0, sizeof(dirty_combo_bits));
+    dirty_combo_count     = 0;
+    combo_key_index_size  = 0;
+    combo_key_index_state = KEYCODE_INDEX_READY;
+
+    for (uint16_t index = 0; index < count; ++index) {
+        const combo_t *combo = combo_get(index);
+        track_dirty_combo(index, combo);
+        for (const uint16_t *keys = combo->keys;; ++keys) {
+            uint16_t keycode = pgm_read_word(keys);
+            if (keycode == COMBO_END) {
+                break;
+            }
+            if (combo_key_index_size == COMBO_KEY_INDEX_MAX_ENTRIES) {
+                combo_key_index_state = KEYCODE_INDEX_OVERFLOW;
+                return;
+            }
+            combo_key_index[combo_key_index_size++] = (keycode_index_entry_t){keycode, index};
+        }
+    }
+
+    keycode_index_sort(combo_key_index, combo_key_index_size);
+}
+#endif
+
 static inline void release_combo(uint16_t combo_index, combo_t *combo) {
     if (combo->keycode) {
         keyrecord_t record = {
@@ -164,6 +236,9 @@ static inline void release_combo(uint16_t combo_index, combo_t *combo) {
         process_combo_event(combo_index, false);
     }
     DEACTIVATE_COMBO(combo);
+#ifdef COMBO_KEY_INDEX
+    track_dirty_combo(combo_index, combo);
+#endif
 }
 
 static inline bool _get_combo_must_hold(uint16_t combo_index, combo_t *combo) {
@@ -201,6 +276,20 @@ static inline uint16_t _get_combo_term(uint16_t combo_index, combo_t *combo) {
 
 void clear_combos(void) {
     longest_term = 0;
+#ifdef COMBO_KEY_INDEX
+    if (combo_key_index_state == KEYCODE_INDEX_READY) {
+        for (uint16_t i = 0; i < dirty_combo_count; ++i) {
+            uint16_t index = dirty_combos[i];
+            combo_t *combo = combo_get(index);
+            if (!COMBO_ACTIVE(combo) && (COMBO_STATE(combo) || COMBO_DISABLED(combo))) {
+                RESET_COMBO_STATE(combo);
+            }
+            dirty_combo_bits[index / 8] = 0;
+        }
+        dirty_combo_count = 0;
+        return;
+    }
+#endif
     for (uint16_t index = 0; index < combo_count(); ++index) {
         combo_t *combo = combo_get(index);
         if (!COMBO_ACTIVE(combo)) {
@@ -295,6 +384,9 @@ void drop_combo_from_buffer(uint16_t combo_index) {
         if (qcombo->combo_index == combo_index) {
             combo_t *combo = combo_get(combo_index);
             DISABLE_COMBO(combo);
+#ifdef COMBO_KEY_INDEX
+            track_dirty_combo(combo_index, combo);
+#endif
 
             if (i == combo_buffer_read) {
                 INCREMENT_MOD(combo_buffer_read);
@@ -450,6 +542,9 @@ static combo_key_action_t process_single_combo(combo_t *combo, uint16_t keycode,
         uint16_t time = _get_combo_term(combo_index, combo);
         if (!COMBO_ACTIVE(combo)) {
             KEY_STATE_DOWN(combo->state, key_index);
+#ifdef COMBO_KEY_INDEX
+            track_dirty_combo(combo_index, combo);
+#endif
             if (longest_term < time) {
                 longest_term = time;
             }
@@ -462,6 +557,9 @@ static combo_key_action_t process_single_combo(combo_t *combo, uint16_t keycode,
             /* Don't buffer this combo if its combo term has passed. */
             if (timer && timer_elapsed(timer) > time) {
                 DISABLE_COMBO(combo);
+#ifdef COMBO_KEY_INDEX
+                track_dirty_combo(combo_index, combo);
+#endif
                 return COMBO_KEY_PRESSED;
             } else
 #endif
@@ -475,6 +573,9 @@ static combo_key_action_t process_single_combo(combo_t *combo, uint16_t keycode,
 
                     if ((drop = overlaps(buffered_combo, combo))) {
                         DISABLE_COMBO(drop);
+#ifdef COMBO_KEY_INDEX
+                        track_dirty_combo(drop == combo ? combo_index : qcombo->combo_index, drop);
+#endif
                         if (drop == combo) {
                             // stop checking for overlaps if dropped combo was current combo.
                             break;
@@ -585,9 +686,29 @@ bool process_combo(uint16_t keycode, keyrecord_t *record) {
     }
 #endif
 
-    for (uint16_t idx = 0; idx < combo_count(); ++idx) {
-        combo_t *combo = combo_get(idx);
-        is_combo_key |= process_single_combo(combo, keycode, record, idx);
+#ifdef COMBO_KEY_INDEX
+    if (combo_key_index_state == KEYCODE_INDEX_UNBUILT) {
+        build_combo_key_index();
+    }
+
+    // The linear member lookup also matches the terminator itself.
+    if (combo_key_index_state == KEYCODE_INDEX_READY && keycode != COMBO_END) {
+        const keycode_index_entry_t *end   = combo_key_index + combo_key_index_size;
+        const keycode_index_entry_t *entry = keycode_index_find(combo_key_index, combo_key_index_size, keycode);
+        while (entry != end && entry->keycode == keycode) {
+            uint16_t idx = entry->index;
+            is_combo_key |= process_single_combo(combo_get(idx), keycode, record, idx);
+            do {
+                ++entry;
+            } while (entry != end && entry->keycode == keycode && entry->index == idx);
+        }
+    } else
+#endif
+    {
+        for (uint16_t idx = 0; idx < combo_count(); ++idx) {
+            combo_t *combo = combo_get(idx);
+            is_combo_key |= process_single_combo(combo, keycode, record, idx);
+        }
     }
 
     if (record->event.pressed && is_combo_key) {

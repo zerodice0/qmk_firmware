@@ -244,14 +244,101 @@ static bool check_activation_event(const key_override_t *override, const bool ke
     }
 }
 
+#ifdef KEY_OVERRIDE_INDEX
+#    ifndef KEY_OVERRIDE_INDEX_MAX_ENTRIES
+#        define KEY_OVERRIDE_INDEX_MAX_ENTRIES 64
+#    endif
+#    if KEY_OVERRIDE_INDEX_MAX_ENTRIES < 1 || KEY_OVERRIDE_INDEX_MAX_ENTRIES > UINT16_MAX
+#        error "Key override index capacity must be between 1 and 65535"
+#    endif
+
+static keycode_index_entry_t override_index[KEY_OVERRIDE_INDEX_MAX_ENTRIES];
+static uint16_t              override_index_size;
+static keycode_index_state_t override_index_state;
+
+void key_override_rebuild_index(void) {
+    override_index_state = KEYCODE_INDEX_UNBUILT;
+}
+
+static void build_override_index(void) {
+    uint16_t count      = key_override_count();
+    override_index_size = 0;
+    while (override_index_size < count) {
+        const key_override_t *override = key_override_get(override_index_size);
+        if (!override) {
+            break;
+        }
+        if (override_index_size == KEY_OVERRIDE_INDEX_MAX_ENTRIES) {
+            override_index_state = KEYCODE_INDEX_OVERFLOW;
+            return;
+        }
+        override_index[override_index_size] = (keycode_index_entry_t){override->trigger, override_index_size};
+        ++override_index_size;
+    }
+
+    keycode_index_sort(override_index, override_index_size);
+    override_index_state = KEYCODE_INDEX_READY;
+}
+#endif
+
 /** Iterates through the list of key overrides and tries activating each, until it finds one that activates or reaches the end of overrides. Returns true if the key action for `keycode` should be sent */
 static bool try_activating_override(const uint16_t keycode, const uint8_t layer, const bool key_down, const bool is_mod, const uint8_t active_mods, bool *activated) {
+#ifdef KEY_OVERRIDE_INDEX
+    if (override_index_state == KEYCODE_INDEX_UNBUILT) {
+        build_override_index();
+    }
+
+    const bool                   indexed = override_index_state == KEYCODE_INDEX_READY;
+    const keycode_index_entry_t *end     = override_index + override_index_size;
+    const keycode_index_entry_t *pressed = end;
+    const keycode_index_entry_t *last    = end;
+    const keycode_index_entry_t *no_key  = end;
+    if (indexed) {
+        // An event releasing its own trigger is never eligible.
+        if (keycode != KC_NO && key_down) {
+            pressed = keycode_index_find(override_index, override_index_size, keycode);
+        }
+        if (last_key_down != KC_NO && last_key_down != keycode) {
+            last = keycode_index_find(override_index, override_index_size, last_key_down);
+        }
+        if (override_index_size && override_index[0].keycode == KC_NO) {
+            no_key = override_index;
+        }
+    }
+
+    uint16_t i = 0;
+    for (;;) {
+        uint16_t index;
+        if (indexed) {
+            // Merge the disjoint trigger lists in table order.
+            const keycode_index_entry_t **next = &pressed;
+            if (last != end && (*next == end || last->index < (*next)->index)) {
+                next = &last;
+            }
+            if (no_key != end && (*next == end || no_key->index < (*next)->index)) {
+                next = &no_key;
+            }
+            const keycode_index_entry_t *entry = *next;
+            if (entry == end) {
+                break;
+            }
+            index = entry->index;
+            *next = (entry + 1 != end && entry[1].keycode == entry->keycode) ? entry + 1 : end;
+        } else {
+            if (i >= key_override_count()) {
+                break;
+            }
+            index = i++;
+        }
+        const key_override_t *const override = key_override_get(index);
+#else
     if (key_override_count() == 0) {
         return true;
     }
 
     for (uint16_t i = 0; i < key_override_count(); i++) {
         const key_override_t *const override = key_override_get(i);
+#endif
 
         // End of array
         if (override == NULL) {

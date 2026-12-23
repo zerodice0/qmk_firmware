@@ -17,6 +17,41 @@
 #include "keymap_introspection.h"
 #include "util.h"
 
+#if defined(COMBO_KEY_INDEX) || defined(KEY_OVERRIDE_INDEX)
+static bool keycode_index_less(keycode_index_entry_t left, keycode_index_entry_t right) {
+    return left.keycode < right.keycode || (left.keycode == right.keycode && left.index < right.index);
+}
+
+static void keycode_index_sift_down(keycode_index_entry_t *entries, uint16_t root, uint16_t count) {
+    keycode_index_entry_t entry = entries[root];
+    while (root < count / 2) {
+        uint16_t child = 2 * root + 1;
+        if (child + 1 < count && keycode_index_less(entries[child], entries[child + 1])) {
+            ++child;
+        }
+        if (!keycode_index_less(entry, entries[child])) {
+            break;
+        }
+        entries[root] = entries[child];
+        root          = child;
+    }
+    entries[root] = entry;
+}
+
+// Sort in place without temporary storage proportional to the table size.
+void keycode_index_sort(keycode_index_entry_t *entries, uint16_t count) {
+    for (uint16_t i = count / 2; i != 0; --i) {
+        keycode_index_sift_down(entries, i - 1, count);
+    }
+    while (count > 1) {
+        keycode_index_entry_t top = entries[0];
+        entries[0]                = entries[--count];
+        entries[count]            = top;
+        keycode_index_sift_down(entries, 0, count);
+    }
+}
+#endif
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Key mapping
 

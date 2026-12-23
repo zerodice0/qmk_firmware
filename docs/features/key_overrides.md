@@ -197,6 +197,14 @@ Bitfield with various options controlling the behavior of a key override.
 | `ko_option_no_reregister_trigger`        | If set, the trigger key will never be registered again after the override is deactivated.                                                                                                                              |
 | `ko_options_default`                     | The default options used by the `ko_make_xxx` functions                                                                                                                                                                  |
 
+## Trigger index {#trigger-index}
+
+Define `KEY_OVERRIDE_INDEX` in `config.h` to look up only overrides that can match the current key, the last-pressed non-modifier key if it is still down, or a modifier-only (`KC_NO`) trigger. This is off by default. The first matching rule in `key_overrides` still wins, and the `enabled` flag and layer and modifier conditions are checked on every activation attempt.
+
+`KEY_OVERRIDE_INDEX_MAX_ENTRIES` (default `64`) reserves four bytes of RAM per override for the index, which is built on the first activation attempt. If the table exceeds this limit, processing uses the regular scan instead.
+
+If you change the table's count or order, replace rules, or edit their `trigger` values at runtime, deactivate the current override first (for example, with `key_override_off()`). Call `key_override_rebuild_index()` after the edit, between key events. The next activation attempt rebuilds the index. Changing the flag pointed to by a rule's `enabled` member does not require a rebuild.
+
 ## For Advanced Users: Inner Workings {#for-advanced-users-inner-workings}
 
 This section explains how a key override works in detail, explaining where each member of `key_override_t` comes into play. Understanding this is essential to be able to take full advantage of all the options offered by key overrides.

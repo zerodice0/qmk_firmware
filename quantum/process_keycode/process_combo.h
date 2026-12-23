@@ -75,6 +75,10 @@ bool process_combo(uint16_t keycode, keyrecord_t *record);
 void combo_task(void);
 void process_combo_event(uint16_t combo_index, bool pressed);
 
+#ifdef COMBO_KEY_INDEX
+void combo_rebuild_key_index(void);
+#endif
+
 void combo_enable(void);
 void combo_disable(void);
 void combo_toggle(void);

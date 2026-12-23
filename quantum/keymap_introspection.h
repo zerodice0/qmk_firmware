@@ -5,6 +5,35 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#if defined(COMBO_KEY_INDEX) || defined(KEY_OVERRIDE_INDEX)
+typedef struct {
+    uint16_t keycode;
+    uint16_t index;
+} keycode_index_entry_t;
+
+typedef enum {
+    KEYCODE_INDEX_UNBUILT,
+    KEYCODE_INDEX_READY,
+    KEYCODE_INDEX_OVERFLOW,
+} keycode_index_state_t;
+
+void keycode_index_sort(keycode_index_entry_t *entries, uint16_t count);
+
+static inline const keycode_index_entry_t *keycode_index_find(const keycode_index_entry_t *entries, uint16_t count, uint16_t keycode) {
+    uint16_t lo = 0;
+    uint16_t hi = count;
+    while (lo < hi) {
+        uint16_t mid = lo + (hi - lo) / 2;
+        if (entries[mid].keycode < keycode) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return entries + ((lo < count && entries[lo].keycode == keycode) ? lo : count);
+}
+#endif
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Key mapping
 

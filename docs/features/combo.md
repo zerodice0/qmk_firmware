@@ -113,6 +113,14 @@ You can enable, disable and toggle the Combo feature on the fly. This is useful 
 ## Advanced Configuration
 These configuration settings can be set in your `config.h` file.
 
+### Key index
+
+Define `COMBO_KEY_INDEX` to look up only the combos that contain the event's keycode. This is off by default. The index is built on the first key event and preserves the order of `key_combos`, including for overlapping combos.
+
+`COMBO_KEY_INDEX_MAX_ENTRIES` (default `128`) reserves four bytes of RAM for each key in the combo definitions, counting a key once for every combo it appears in and not counting `COMBO_END`. `COMBO_KEY_INDEX_MAX_COMBOS` (default `64`) reserves two bytes and one bit per combo for clearing combo state. If either limit is exceeded, processing uses the regular scan instead.
+
+If you edit the combo table at runtime, call `combo_rebuild_key_index()` after changing its count, order, or member keys, or replacing its entries. This includes changes to definitions provided by custom `combo_count()` or `combo_get()` functions. Make changes between key events and while no combo is pending or held. The next key event rebuilds the index. Combo runtime state belongs to the Combo feature and should not be edited directly.
+
 ### Combo Term
 By default, the timeout for the Combos to be recognized is set to 50ms. This can be changed if accidental combo misfires are happening or if you're having difficulties pressing keys at the same time. For instance, `#define COMBO_TERM 40` would set the timeout period for combos to 40ms.
 

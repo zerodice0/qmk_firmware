@@ -12,6 +12,12 @@
 using testing::_;
 using testing::InSequence;
 
+extern "C" {
+#include "process_combo.h"
+
+void remap_combo(bool changed);
+}
+
 class Combo : public TestFixture {};
 
 TEST_F(Combo, combo_modtest_tapped) {
@@ -68,4 +74,71 @@ TEST_F(Combo, combo_single_key_twice) {
     EXPECT_EMPTY_REPORT(driver);
     tap_combo({key_a});
     VERIFY_AND_CLEAR(driver);
+}
+
+TEST_F(Combo, longer_overlap_wins_then_shorter_is_available) {
+    TestDriver driver;
+    InSequence in_sequence;
+    KeymapKey  d(0, 0, 1, KC_D);
+    KeymapKey  e(0, 0, 2, KC_E);
+    KeymapKey  f(0, 0, 3, KC_F);
+    set_keymap({d, e, f});
+
+    EXPECT_REPORT(driver, (KC_L));
+    EXPECT_EMPTY_REPORT(driver);
+    tap_combo({d, e, f});
+
+    EXPECT_REPORT(driver, (KC_S));
+    EXPECT_EMPTY_REPORT(driver);
+    tap_combo({d, e});
+}
+
+TEST_F(Combo, replacing_members_uses_the_new_chord_only) {
+    TestDriver driver;
+    InSequence in_sequence;
+    KeymapKey  g(0, 0, 1, KC_G);
+    KeymapKey  h(0, 0, 2, KC_H);
+    KeymapKey  j(0, 0, 3, KC_J);
+    set_keymap({g, h, j});
+
+    EXPECT_REPORT(driver, (KC_R));
+    EXPECT_EMPTY_REPORT(driver);
+    tap_combo({g, h});
+
+    remap_combo(true);
+    EXPECT_REPORT(driver, (KC_G));
+    EXPECT_REPORT(driver, (KC_G, KC_H));
+    EXPECT_REPORT(driver, (KC_H));
+    EXPECT_EMPTY_REPORT(driver);
+    tap_combo({g, h});
+
+    EXPECT_REPORT(driver, (KC_R));
+    EXPECT_EMPTY_REPORT(driver);
+    tap_combo({g, j});
+    remap_combo(false);
+}
+
+TEST_F(Combo, disabling_keeps_active_combo_until_chord_releases) {
+    TestDriver driver;
+    KeymapKey  d(0, 0, 1, KC_D);
+    KeymapKey  e(0, 0, 2, KC_E);
+    set_keymap({d, e});
+
+    EXPECT_REPORT(driver, (KC_S));
+    d.press();
+    run_one_scan_loop();
+    e.press();
+    idle_for(COMBO_TERM + 2);
+    VERIFY_AND_CLEAR(driver);
+
+    EXPECT_NO_REPORT(driver);
+    combo_disable();
+    e.release();
+    run_one_scan_loop();
+    VERIFY_AND_CLEAR(driver);
+
+    EXPECT_EMPTY_REPORT(driver);
+    d.release();
+    run_one_scan_loop();
+    combo_enable();
 }
