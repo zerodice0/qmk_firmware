@@ -6,6 +6,10 @@
 #include "action.h"
 #include "timer.h"
 
+#ifdef RGB_MATRIX_ASYNC_EEPROM
+#    include "rgb_matrix.h"
+#endif
+
 #ifdef PROTOCOL_LUFA
 #    include "lufa.h"
 #endif
@@ -102,6 +106,11 @@ void suspend_power_down(void) {
 #endif
 
     suspend_power_down_quantum();
+
+#ifdef RGB_MATRIX_ASYNC_EEPROM
+    eeconfig_finish_rgb_matrix();
+    if (USB_DeviceState == DEVICE_STATE_Configured) return;
+#endif
 
 #ifndef NO_SUSPEND_POWER_DOWN
     // Enter sleep state if possible (ie, the MCU has a watchdog timeout interrupt)

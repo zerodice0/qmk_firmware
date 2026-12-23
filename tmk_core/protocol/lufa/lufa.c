@@ -595,12 +595,17 @@ static void send_keyboard(report_keyboard_t *report) {
     // Its duplicate check must already see the report that is on its way.
     keyboard_report_sent = *report;
 #endif
+#if defined(LUFA_SHARED_REPORT_CACHE) && !defined(KEYBOARD_SHARED_EP)
+    // Without a report ID, the boot and report payloads are identical.
+    send_report(KEYBOARD_IN_EPNUM, report, KEYBOARD_REPORT_SIZE);
+#else
     /* If we're in Boot Protocol, don't send any report ID or other funky fields */
     if (usb_device_state_get_protocol() == USB_PROTOCOL_BOOT) {
         send_report(KEYBOARD_IN_EPNUM, &report->mods, 8);
     } else {
         send_report(KEYBOARD_IN_EPNUM, report, KEYBOARD_REPORT_SIZE);
     }
+#endif
 
 #ifndef LUFA_SHARED_REPORT_CACHE
     keyboard_report_sent = *report;

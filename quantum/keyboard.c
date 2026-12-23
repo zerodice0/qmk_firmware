@@ -35,6 +35,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "suspend.h"
 #ifdef KEYBOARD_IDLE_SCHEDULER
 #    include "action_tapping.h"
+#    include "action_util.h"
 #endif
 #ifdef BOOTMAGIC_ENABLE
 #    include "bootmagic.h"
@@ -576,15 +577,33 @@ void switch_events(uint8_t row, uint8_t col, bool pressed) {
     wakeup_matrix_handle_key_event(row, col, pressed);
 }
 
+#ifdef KEYBOARD_IDLE_LOOP_GATE
+#    if !defined(KEYBOARD_IDLE_SCHEDULER) || !defined(SPLIT_KEY_ORDER) || !defined(MOUSEKEY_ENABLE) || !defined(MOUSEKEY_COMPACT_ACTION) || defined(MK_3_SPEED) || defined(MOUSEKEY_INERTIA) || defined(MATRIX_HAS_GHOST) || defined(SPLIT_TRANSPORT_MIRROR)
+#        error "KEYBOARD_IDLE_LOOP_GATE requires ordered, non-mirrored, ghost-free scans and non-inertial mouse keys"
+#    endif
+extern bool matrix_scan_pending;
+// Match the no-op tick path in action_exec; one-shot expiration still needs ticks.
+#    if defined(ACTION_MO_OSM_ONLY) && !defined(NO_ACTION_TAPPING) && (!defined(ONESHOT_TIMEOUT) || ONESHOT_TIMEOUT <= 0) && !defined(SPECULATIVE_HOLD) && !defined(FLOW_TAP_TERM) && !defined(SPECULATIVE_HOLD_FLOW_TERM) && !defined(CHORDAL_HOLD)
+#        define KEYBOARD_IDLE_ACTUAL_TAPS
+#    endif
+#endif
+
 /**
  * @brief Generates a tick event at a maximum rate of 1KHz that drives the
  * internal QMK state machine.
  */
 static inline void generate_tick_event(void) {
+#ifdef KEYBOARD_IDLE_ACTUAL_TAPS
+    if (!action_tapping_pending()) return;
+#endif
     static uint16_t last_tick = 0;
     const uint16_t  now       = timer_read();
     if (TIMER_DIFF_16(now, last_tick) != 0) {
+#ifdef KEYBOARD_IDLE_LOOP_GATE
+        action_exec((keyevent_t){.type = TICK_EVENT, .time = now});
+#else
         action_exec(MAKE_TICK_EVENT);
+#endif
         last_tick = now;
     }
 }
@@ -605,6 +624,13 @@ static bool matrix_task(void) {
     }
 
     matrix_scan();
+#ifdef KEYBOARD_IDLE_LOOP_GATE
+    if (!matrix_scan_pending) {
+        generate_tick_event();
+        return false;
+    }
+    matrix_scan_pending = false;
+#endif
     bool matrix_changed = false;
     for (uint8_t row = 0; row < MATRIX_ROWS && !matrix_changed; row++) {
         matrix_changed |= matrix_previous[row] ^ matrix_get_row(row);
@@ -720,7 +746,9 @@ void quantum_task(void) {
 bool lufa_idle_usb_pending(void);
 uint8_t rgb_matrix_idle_budget(void);
 bool rgb_matrix_idle_config_changed(void);
+#    ifndef KEYBOARD_IDLE_LOOP_GATE
 static bool idle_all_released = true;
+#    endif
 
 #    ifdef SPLIT_MATRIX_NOTIFY
 #        include "transport.h"
@@ -731,29 +759,54 @@ bool split_watchdog_idle_pending(void);
 #        ifdef OS_DETECTION_ENABLE
 bool os_detection_idle_pending(void);
 #        endif
+#        ifndef KEYBOARD_IDLE_ACTUAL_TAPS
 static uint16_t idle_last_event;
+#        endif
 static uint8_t idle_deadline;
+#        ifdef KEYBOARD_IDLE_FAST_IO
+#            define idle_tapping GPIOR0
+#        else
 static bool idle_tapping;
+#        endif
+
+bool keyboard_idle_has_budget(uint8_t now) {
+    return (int8_t)(now - idle_deadline) < 0;
+}
 
 static void keyboard_idle_schedule(uint16_t now) {
     uint8_t budget = 0;
-    if (idle_all_released && matrix_idle_rows_selected()
+    if (
+#        ifndef KEYBOARD_IDLE_LOOP_GATE
+        idle_all_released &&
+#        endif
+        matrix_idle_rows_selected()
 #        ifdef SPLIT_WATCHDOG_ENABLE
         && !split_watchdog_idle_pending()
 #        endif
 #        ifdef OS_DETECTION_ENABLE
         && !os_detection_idle_pending()
 #        endif
-#        if defined(ONESHOT_TIMEOUT) && ONESHOT_TIMEOUT > 0
-        && !get_oneshot_mods() && !get_oneshot_layer_state()
+#        if defined(ONESHOT_TIMEOUT) && ONESHOT_TIMEOUT > 0 && !defined(NO_ACTION_ONESHOT)
+        && !get_oneshot_mods()
+#            if !defined(ACTION_MO_OSM_ONLY) && !defined(NO_ACTION_LAYER)
+        && !get_oneshot_layer_state()
+#            endif
 #        endif
     ) {
-        budget = rgb_matrix_idle_budget();
+#        ifdef KEYBOARD_IDLE_LOOP_GATE
+        // A held peer key needs polling, but not local scanning. Keep mouse repeats live.
+        const report_mouse_t mouse = mousekey_get_report();
+        if (!(mouse.x || mouse.y || mouse.v || mouse.h))
+#        endif
+            budget = rgb_matrix_idle_budget();
         if (budget) {
             const uint8_t split = split_notify_idle_budget(now);
             if (split < budget) budget = split;
         }
     }
+#        ifdef KEYBOARD_IDLE_ACTUAL_TAPS
+    idle_tapping = action_tapping_pending();
+#        else
     if (idle_tapping) {
         const uint16_t elapsed = TIMER_DIFF_16(now, idle_last_event);
         if (elapsed > TAPPING_TERM) {
@@ -763,17 +816,26 @@ static void keyboard_idle_schedule(uint16_t now) {
             if (remaining < budget) budget = remaining;
         }
     }
+#        endif
     // All deadlines are within 100 ticks, so the low byte wraps safely.
     idle_deadline = (uint8_t)now + budget;
 }
 
 // The keymap checks the local columns and keeps EP0 selected during this loop.
-bool keyboard_idle_continue(void) {
-    const uint8_t now = *(const volatile uint8_t *)&timer_count;
-    if ((int8_t)(now - idle_deadline) >= 0 || lufa_idle_usb_pending()) return false;
+bool keyboard_idle_continue(uint8_t now) {
+    if (lufa_idle_usb_pending()) return false;
     // Keep checking direct RGB mutations without starting the full task.
     if (!(now & 7) && rgb_matrix_idle_config_changed()) return false;
-    if (idle_tapping) generate_tick_event();
+#        ifdef KEYBOARD_IDLE_FAST_IO
+    if (idle_tapping & 1) {
+#        else
+    if (idle_tapping) {
+#        endif
+        generate_tick_event();
+#        ifdef KEYBOARD_IDLE_ACTUAL_TAPS
+        idle_tapping = action_tapping_pending();
+#        endif
+    }
     return true;
 }
 #    else
@@ -810,10 +872,11 @@ void keyboard_task(void) {
     }
 #    endif
     if (activity_has_occurred) {
-#    ifdef SPLIT_MATRIX_NOTIFY
+#    if defined(SPLIT_MATRIX_NOTIFY) && !defined(KEYBOARD_IDLE_ACTUAL_TAPS)
         idle_last_event = timer_read();
         idle_tapping = true;
 #    endif
+#    ifndef KEYBOARD_IDLE_LOOP_GATE
         idle_all_released = true;
         for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
             if (matrix_previous[row]) {
@@ -821,6 +884,7 @@ void keyboard_task(void) {
                 break;
             }
         }
+#    endif
     }
 #endif
 

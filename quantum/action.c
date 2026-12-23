@@ -71,11 +71,31 @@ __attribute__((weak)) bool get_retro_tapping(uint16_t keycode, keyrecord_t *reco
 }
 #endif
 
+#if defined(ACTION_MO_OSM_ONLY) && !defined(SPECULATIVE_HOLD) && !defined(FLOW_TAP_TERM) && !defined(SPECULATIVE_HOLD_FLOW_TERM) && !defined(CHORDAL_HOLD)
+#    define ACTION_SHORT_TICK
+static __attribute__((noinline)) void action_exec_full(keyevent_t event);
+#endif
+
 /** \brief Called to execute an action.
  *
  * FIXME: Needs documentation.
  */
 void action_exec(keyevent_t event) {
+#ifdef ACTION_SHORT_TICK
+    if (IS_NOEVENT(event) && !event.pressed && !action_tapping_pending()) {
+#    if defined(ONESHOT_TIMEOUT) && ONESHOT_TIMEOUT > 0
+        if (keymap_config.oneshot_enable && has_oneshot_mods_timed_out()) clear_oneshot_mods();
+#    endif
+        return;
+    }
+    action_exec_full(event);
+}
+
+static void action_exec_full(keyevent_t event) {
+#endif
+#ifdef ACTION_CACHE_STATIC_KEYMAP
+    action_lookup_reset();
+#endif
     if (IS_EVENT(event)) {
         ac_dprintf("\n---- action_exec: start -----\n");
         ac_dprintf("EVENT: ");
@@ -133,7 +153,11 @@ void action_exec(keyevent_t event) {
     }
 #    endif
     if (IS_NOEVENT(record.event) || pre_process_record_quantum(&record)) {
+#    ifdef ACTION_MO_OSM_ONLY
+        action_tapping_process_record(&record);
+#    else
         action_tapping_process(record);
+#    endif
     }
 #else
     if (IS_NOEVENT(record.event) || pre_process_record_quantum(&record)) {
@@ -1185,8 +1209,12 @@ bool is_tap_record(keyrecord_t *record) {
         return IS_QK_ONE_SHOT_MOD(record->keycode);
     }
 #    endif
+#    ifdef ACTION_CACHE_STATIC_KEYMAP
+    const uint16_t keycode = action_lookup_active_keycode(record->event.key);
+#    else
     keypos_t key = record->event.key;
     const uint16_t keycode = keymap_key_to_keycode(layer_switch_get_layer(key), key);
+#    endif
     return IS_QK_ONE_SHOT_MOD(keycode);
 #else
 #    if defined(COMBO_ENABLE) || defined(REPEAT_KEY_ENABLE)

@@ -138,6 +138,12 @@ static keyrecord_t waiting_buffer[WAITING_BUFFER_SIZE] = {};
 static uint8_t     waiting_buffer_head                 = 0;
 static uint8_t     waiting_buffer_tail                 = 0;
 
+#    ifdef ACTION_MO_OSM_ONLY
+bool action_tapping_pending(void) {
+    return IS_EVENT(tapping_key.event) || waiting_buffer_head != waiting_buffer_tail;
+}
+#    endif
+
 // The next tap replaces the whole inactive record after checking its event type.
 #    if defined(ACTION_MO_OSM_ONLY) && !defined(ACTION_DEBUG) && !defined(CHORDAL_HOLD) && !defined(FLOW_TAP_TERM) && !defined(SPECULATIVE_HOLD_FLOW_TERM)
 #        define RESET_TAPPING_KEY() (tapping_key.event.type = TICK_EVENT)
@@ -159,21 +165,30 @@ static void debug_waiting_buffer(void);
  * FIXME: Needs doc
  */
 void action_tapping_process(keyrecord_t record) {
+#    ifdef ACTION_MO_OSM_ONLY
+    action_tapping_process_record(&record);
+}
+
+void action_tapping_process_record(keyrecord_t *record) {
+#        define TAP_INPUT (*record)
+#    else
+#        define TAP_INPUT record
+#    endif
 #    ifdef SPECULATIVE_HOLD
     prev_speculative_mods = speculative_mods;
-    if (record.event.pressed) {
-        speculative_key_press(&record);
+    if (TAP_INPUT.event.pressed) {
+        speculative_key_press(&TAP_INPUT);
     }
 #    endif // SPECULATIVE_HOLD
 
-    if (process_tapping(&record)) {
-        if (IS_EVENT(record.event)) {
+    if (process_tapping(&TAP_INPUT)) {
+        if (IS_EVENT(TAP_INPUT.event)) {
             ac_dprintf("processed: ");
-            debug_record(record);
+            debug_record(TAP_INPUT);
             ac_dprintf("\n");
         }
     } else {
-        if (!waiting_buffer_enq(record)) {
+        if (!waiting_buffer_enq(TAP_INPUT)) {
             // clear all in case of overflow.
             ac_dprintf("OVERFLOW: CLEAR ALL STATES\n");
             clear_keyboard();
@@ -189,7 +204,7 @@ void action_tapping_process(keyrecord_t record) {
 #    endif // SPECULATIVE_HOLD
 
     // process waiting_buffer
-    if (IS_EVENT(record.event) && waiting_buffer_head != waiting_buffer_tail) {
+    if (IS_EVENT(TAP_INPUT.event) && waiting_buffer_head != waiting_buffer_tail) {
         ac_dprintf("---- action_exec: process waiting_buffer -----\n");
     }
     for (; waiting_buffer_tail != waiting_buffer_head; waiting_buffer_tail = (waiting_buffer_tail + 1) % WAITING_BUFFER_SIZE) {
@@ -201,15 +216,16 @@ void action_tapping_process(keyrecord_t record) {
             break;
         }
     }
-    if (IS_EVENT(record.event)) {
+    if (IS_EVENT(TAP_INPUT.event)) {
         ac_dprintf("\n");
     } else {
 #    if defined(FLOW_TAP_TERM) || defined(SPECULATIVE_HOLD_FLOW_TERM)
-        if (!flow_tap_expired && TIMER_DIFF_16(record.event.time, flow_tap_prev_time) >= INT16_MAX / 2) {
+        if (!flow_tap_expired && TIMER_DIFF_16(TAP_INPUT.event.time, flow_tap_prev_time) >= INT16_MAX / 2) {
             flow_tap_expired = true;
         }
 #    endif // defined(FLOW_TAP_TERM) || defined(SPECULATIVE_HOLD_FLOW_TERM)
     }
+#    undef TAP_INPUT
 }
 
 /* Some conditionally defined helper macros to keep process_tapping more

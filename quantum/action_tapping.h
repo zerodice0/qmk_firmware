@@ -38,6 +38,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 uint16_t get_record_keycode(keyrecord_t *record, bool update_layer_cache);
 uint16_t get_event_keycode(keyevent_t event, bool update_layer_cache);
 void     action_tapping_process(keyrecord_t record);
+#    ifdef ACTION_MO_OSM_ONLY
+void action_tapping_process_record(keyrecord_t *record);
+bool action_tapping_pending(void);
+#    endif
 #endif
 
 uint16_t get_tapping_term(uint16_t keycode, keyrecord_t *record);

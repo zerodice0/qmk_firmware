@@ -149,14 +149,26 @@ inline uint32_t timer_read32(void) {
 #else
 #    define TIMER_INTERRUPT_VECTOR TIMER0_COMP_vect
 #endif
+#if defined(KEYBOARD_IDLE_FAST_IO) && (!defined(AVR_TIMER_FAST_ISR) || !defined(__AVR_ATmega32U4__) || !defined(KEYBOARD_IDLE_SCHEDULER) || !defined(SPLIT_MATRIX_NOTIFY))
+#    error "KEYBOARD_IDLE_FAST_IO requires the ATmega32U4 split idle scheduler and fast timer ISR"
+#endif
+
 #ifdef AVR_TIMER_FAST_ISR
+#    ifdef KEYBOARD_IDLE_FAST_IO
+// The scheduler owns GPIOR0; this non-nested ISR owns GPIOR1 and GPIOR2.
+#        define TIMER_SAVE_CONTEXT "out %[scratch], r24\n\t" "in r24, __SREG__\n\t" "out %[status], r24\n\t"
+#        define TIMER_RESTORE_CONTEXT "in r24, %[status]\n\t" "out __SREG__, r24\n\t" "in r24, %[scratch]\n\t"
+#        define TIMER_CONTEXT_REGS [scratch] "I" (_SFR_IO_ADDR(GPIOR1)), [status] "I" (_SFR_IO_ADDR(GPIOR2))
+#    else
+#        define TIMER_SAVE_CONTEXT "push r24\n\t" "in r24, __SREG__\n\t" "push r24\n\t"
+#        define TIMER_RESTORE_CONTEXT "pop r24\n\t" "out __SREG__, r24\n\t" "pop r24\n\t"
+#        define TIMER_CONTEXT_REGS
+#    endif
 ISR(TIMER_INTERRUPT_VECTOR, ISR_NAKED) {
     // The timer configuration is unchanged. Carry only on wrap; preserve
     // every register and keep the four-byte increment atomic.
     asm volatile(
-        "push r24\n\t"
-        "in r24, __SREG__\n\t"
-        "push r24\n\t"
+        TIMER_SAVE_CONTEXT
         "lds r24, timer_count\n\t"
         "inc r24\n\t"
         "sts timer_count, r24\n\t"
@@ -173,12 +185,13 @@ ISR(TIMER_INTERRUPT_VECTOR, ISR_NAKED) {
         "inc r24\n\t"
         "sts timer_count+3, r24\n\t"
         "1:\n\t"
-        "pop r24\n\t"
-        "out __SREG__, r24\n\t"
-        "pop r24\n\t"
+        TIMER_RESTORE_CONTEXT
         "reti\n\t"
-        ::: "memory");
+        :: TIMER_CONTEXT_REGS : "memory");
 }
+#    undef TIMER_CONTEXT_REGS
+#    undef TIMER_RESTORE_CONTEXT
+#    undef TIMER_SAVE_CONTEXT
 #else
 ISR(TIMER_INTERRUPT_VECTOR, ISR_NOBLOCK) {
     timer_count++;

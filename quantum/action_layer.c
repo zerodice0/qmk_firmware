@@ -239,6 +239,27 @@ void layer_debug(void) {
 }
 #endif
 
+#ifdef ACTION_CACHE_STATIC_KEYMAP
+#    if !defined(ACTION_MO_OSM_ONLY) || defined(MAGIC_ENABLE) || defined(STRICT_LAYER_RELEASE) || defined(KEYCODE_CACHE_ENABLE) || !defined(SOURCE_LAYER_CACHE_COMPACT)
+#        error "ACTION_CACHE_STATIC_KEYMAP requires static MO/OSM decoding and the compact source-layer cache"
+#    endif
+
+// Active lookups share results only for the same key and effective layer mask.
+static struct {
+    keypos_t      key;
+    layer_state_t layers;
+    uint16_t      keycode;
+    uint8_t       layer;
+    bool          active;
+    bool          source;
+} key_lookup;
+
+void action_lookup_reset(void) {
+    key_lookup.active = false;
+    key_lookup.source = false;
+}
+#endif
+
 #if !defined(NO_ACTION_LAYER) && !defined(STRICT_LAYER_RELEASE)
 #    ifdef SOURCE_LAYER_CACHE_COMPACT
 _Static_assert(MAX_LAYER_BITS <= 4 && MATRIX_ROWS * MATRIX_COLS <= UINT8_MAX, "Compact cache requires four-bit layers and an 8-bit key index");
@@ -251,6 +272,9 @@ static uint8_t source_layers_cache[(MATRIX_ROWS * MATRIX_COLS + 1) / 2];
 
 void update_source_layers_cache(keypos_t key, uint8_t layer) {
     if (key.row >= MATRIX_ROWS || key.col >= MATRIX_COLS) return;
+#        ifdef ACTION_CACHE_STATIC_KEYMAP
+    key_lookup.source = false;
+#        endif
     const uint8_t entry = key.row * MATRIX_COLS + key.col;
     uint8_t *const pair = &source_layers_cache[entry / 2];
     *pair = (entry & 1) ? (*pair & 0x0F) | (layer << 4) : (*pair & 0xF0) | (layer & 0x0F);
@@ -406,6 +430,60 @@ static uint16_t read_keycode_cache(keypos_t key) {
 
 #endif
 
+#ifdef ACTION_CACHE_STATIC_KEYMAP
+static void resolve_active_key(keypos_t key) {
+    const layer_state_t layers = layer_state | default_layer_state;
+    if (key_lookup.active && layers == key_lookup.layers && KEYEQ(key, key_lookup.key)) return;
+
+    if (layers > 1) {
+        layer_state_t scan = layers;
+        for (uint8_t i = MAX_LAYER - 1; i > 0; --i, scan <<= 1) {
+            if (scan & ((layer_state_t)1 << (MAX_LAYER - 1))) {
+                const uint16_t keycode = keymap_key_to_keycode(i, key);
+                if (keycode != KC_TRNS) {
+                    key_lookup.layer   = i;
+                    key_lookup.keycode = keycode;
+                    goto resolved;
+                }
+            }
+        }
+    }
+    key_lookup.layer   = 0;
+    key_lookup.keycode = keymap_key_to_keycode(0, key);
+
+resolved:
+    key_lookup.key    = key;
+    key_lookup.layers = layers;
+    key_lookup.active = true;
+    key_lookup.source = false;
+}
+
+uint16_t action_lookup_active_keycode(keypos_t key) {
+    resolve_active_key(key);
+    return key_lookup.keycode;
+}
+
+uint16_t action_lookup_keycode(keypos_t key, bool store) {
+    if (disable_action_cache) return action_lookup_active_keycode(key);
+    if (store) {
+        resolve_active_key(key);
+        if (!key_lookup.source) {
+            update_source_layers_cache(key, key_lookup.layer);
+            key_lookup.source = true;
+        }
+    } else if (!key_lookup.source || !KEYEQ(key, key_lookup.key)) {
+        const uint8_t layer = read_source_layers_cache(key);
+        if (!KEYEQ(key, key_lookup.key) || !key_lookup.active || layer != key_lookup.layer) {
+            key_lookup.key     = key;
+            key_lookup.keycode = keymap_key_to_keycode(layer, key);
+            key_lookup.active  = false;
+        }
+        key_lookup.source = true;
+    }
+    return key_lookup.keycode;
+}
+#endif
+
 /** \brief Store or get action (FIXME: Needs better summary)
  *
  * Make sure the action triggered when the key is released is the same
@@ -414,7 +492,9 @@ static uint16_t read_keycode_cache(keypos_t key) {
  * event as they may get stuck otherwise.
  */
 action_t store_or_get_action(bool pressed, keypos_t key) {
-#if !defined(NO_ACTION_LAYER) && !defined(STRICT_LAYER_RELEASE)
+#ifdef ACTION_CACHE_STATIC_KEYMAP
+    return action_for_keycode(action_lookup_keycode(key, pressed));
+#elif !defined(NO_ACTION_LAYER) && !defined(STRICT_LAYER_RELEASE)
     if (disable_action_cache) {
         return layer_switch_get_action(key);
     }
@@ -461,7 +541,10 @@ action_t store_or_get_action(bool pressed, keypos_t key) {
  * Gets the layer based on key info
  */
 uint8_t layer_switch_get_layer(keypos_t key) {
-#ifndef NO_ACTION_LAYER
+#ifdef ACTION_CACHE_STATIC_KEYMAP
+    resolve_active_key(key);
+    return key_lookup.layer;
+#elif !defined(NO_ACTION_LAYER)
 #    if defined(ACTION_MO_OSM_ONLY) && !defined(MAGIC_ENABLE)
     layer_state_t layers = layer_state | default_layer_state;
     // Without remapping, only KC_TRNS decodes to ACTION_TRANSPARENT.
@@ -497,7 +580,11 @@ uint8_t layer_switch_get_layer(keypos_t key) {
  * Gets action code based on key position
  */
 action_t layer_switch_get_action(keypos_t key) {
+#ifdef ACTION_CACHE_STATIC_KEYMAP
+    return action_for_keycode(action_lookup_active_keycode(key));
+#else
     return action_for_key(layer_switch_get_layer(key), key);
+#endif
 }
 
 #ifndef NO_ACTION_LAYER

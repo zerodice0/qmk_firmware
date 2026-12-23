@@ -305,6 +305,10 @@ static int8_t calc_inertia(int8_t direction, int8_t velocity) {
 #    endif
 
 void mousekey_task(void) {
+#    ifdef MOUSEKEY_COMPACT_ACTION
+    if (!(mouse_report.x || mouse_report.y || mouse_report.v || mouse_report.h)) return;
+#    endif
+
     // report cursor and scroll movement independently
     report_mouse_t tmpmr = mouse_report;
 
@@ -393,7 +397,18 @@ void mousekey_task(void) {
         mousekey_send();
     }
     // save the state for later
+#    ifdef MOUSEKEY_COMPACT_ACTION
+    mouse_report.x = tmpmr.x;
+    mouse_report.y = tmpmr.y;
+    mouse_report.v = tmpmr.v;
+    mouse_report.h = tmpmr.h;
+    mouse_report.buttons = tmpmr.buttons;
+#        ifdef MOUSE_SHARED_EP
+    mouse_report.report_id = tmpmr.report_id;
+#        endif
+#    else
     memcpy(&mouse_report, &tmpmr, sizeof(tmpmr));
+#    endif
 }
 
 #    ifdef MOUSEKEY_COMPACT_ACTION

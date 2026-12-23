@@ -256,7 +256,10 @@ uint16_t get_record_keycode(keyrecord_t *record, bool update_layer_cache) {
  * from triggering properly.
  */
 uint16_t get_event_keycode(keyevent_t event, bool update_layer_cache) {
-#if !defined(NO_ACTION_LAYER) && !defined(STRICT_LAYER_RELEASE)
+#ifdef ACTION_CACHE_STATIC_KEYMAP
+    return action_lookup_keycode(event.key, event.pressed && update_layer_cache);
+#else
+#    if !defined(NO_ACTION_LAYER) && !defined(STRICT_LAYER_RELEASE)
     /* TODO: Use store_or_get_action() or a similar function. */
     if (!disable_action_cache) {
         uint8_t layer;
@@ -269,8 +272,9 @@ uint16_t get_event_keycode(keyevent_t event, bool update_layer_cache) {
         }
         return keymap_key_to_keycode(layer, event.key);
     } else
-#endif
+#    endif
         return keymap_key_to_keycode(layer_switch_get_layer(event.key), event.key);
+#endif
 }
 
 /* Get keycode, and then process pre tapping functionality */

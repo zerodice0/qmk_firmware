@@ -314,7 +314,15 @@ void send_6kro_report(void) {
     host_keyboard_send(keyboard_report);
 #elif defined(LUFA_SHARED_REPORT_CACHE)
     // The LUFA driver also keeps this snapshot for GET_REPORT.
+#    ifdef KEYBOARD_SHARED_EP
     if (memcmp(keyboard_report, &keyboard_report_sent, sizeof(report_keyboard_t)) != 0) {
+#    else
+    const uint8_t *const current = (const uint8_t *)keyboard_report;
+    const uint8_t *const sent    = (const uint8_t *)&keyboard_report_sent;
+    _Static_assert(sizeof(report_keyboard_t) == 8, "Dedicated keyboard endpoint uses eight-byte reports");
+    if (current[0] != sent[0] || current[1] != sent[1] || current[2] != sent[2] || current[3] != sent[3] ||
+        current[4] != sent[4] || current[5] != sent[5] || current[6] != sent[6] || current[7] != sent[7]) {
+#    endif
         host_keyboard_send(keyboard_report);
     }
 #else

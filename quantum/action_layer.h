@@ -71,6 +71,13 @@ typedef uint32_t layer_state_t;
 #    error Layer Mask size not specified.  HOW?!
 #endif
 
+#ifdef ACTION_CACHE_STATIC_KEYMAP
+// Only enable with an immutable key-position to keycode mapping.
+void     action_lookup_reset(void);
+uint16_t action_lookup_active_keycode(keypos_t key);
+uint16_t action_lookup_keycode(keypos_t key, bool store);
+#endif
+
 /*
  * Default Layer
  */

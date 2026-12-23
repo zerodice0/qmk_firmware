@@ -59,6 +59,10 @@ static bool idle_rows;
 
 #ifdef SPLIT_KEY_ORDER
 #    include <util/atomic.h>
+#    ifdef KEYBOARD_IDLE_LOOP_GATE
+// Suspend scans can publish rows before keyboard_task sees them.
+bool matrix_scan_pending;
+#    endif
 bool split_key_order_idle_rows(void) {
     return idle_rows;
 }
@@ -374,6 +378,13 @@ bool matrix_idle_scan_due(void) {
 
 #endif
 
+#ifdef MATRIX_SCAN_ROWS_FAST
+#    if !defined(MATRIX_IDLE_COL2ROW) || !defined(__AVR_ATmega32U4__)
+#        error "MATRIX_SCAN_ROWS_FAST requires the AVR idle matrix"
+#    endif
+bool matrix_scan_rows_fast(matrix_row_t raw[]);
+#endif
+
 uint8_t matrix_scan(void) {
 #ifdef SPLIT_KEY_ORDER
     // The target may read Timer3 from the notifier ISR. Protect the latch.
@@ -397,6 +408,9 @@ uint8_t matrix_scan(void) {
         idle_rows = false;
 #    endif
     }
+#    ifdef MATRIX_SCAN_ROWS_FAST
+    changed = matrix_scan_rows_fast(raw_matrix);
+#    else
     matrix_row_t diff = 0;
     for (uint8_t row = 0; row < MATRIX_ROWS_PER_HAND; ++row) {
         const matrix_row_t previous = raw_matrix[row];
@@ -404,6 +418,7 @@ uint8_t matrix_scan(void) {
         diff |= raw_matrix[row] ^ previous;
     }
     changed = diff != 0;
+#    endif
 #else
     matrix_row_t curr_matrix[MATRIX_ROWS] = {0};
 
@@ -434,9 +449,17 @@ uint8_t matrix_scan(void) {
     // Publish target edges before an ISR can certify a clear idle matrix.
     changed |= matrix_post_scan();
     if (!master || !split_key_order_pending()) matrix_enter_idle_if_clear(cooked);
+#            ifdef KEYBOARD_IDLE_LOOP_GATE
+    goto done;
+#            else
     return changed;
+#            endif
 post_scan:
     changed |= matrix_post_scan();
+#            ifdef KEYBOARD_IDLE_LOOP_GATE
+done:
+    if (changed) matrix_scan_pending = true;
+#            endif
 #        else
     changed = debounce(raw_matrix, matrix + thisHand, changed);
     matrix_enter_idle_if_clear(matrix + thisHand);
